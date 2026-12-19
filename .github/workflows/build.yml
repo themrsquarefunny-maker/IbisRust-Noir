@@ -12,6 +12,12 @@ jobs:
   build-apk:
     runs-on: ubuntu-22.04
     timeout-minutes: 30
+    env:
+      # The secrets context cannot be used directly in a job-level `if`, so its
+      # presence is mirrored into an env var. When the release-signing secrets
+      # are not configured (forks, fresh clones), every signing step below is
+      # skipped and the workflow behaves exactly as before.
+      HAS_RELEASE_SIGNING: ${{ secrets.RELEASE_KEYSTORE_BASE64 != '' }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -44,3 +50,68 @@ jobs:
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 14
+
+      # ------------------------------------------------------------------
+      # Persistent release signing (skipped unless the secrets exist).
+      # The keystore is materialized from repository secrets on every run —
+      # it is never generated or rotated by the build.
+      # ------------------------------------------------------------------
+      - name: Materialize release signing keystore
+        if: ${{ env.HAS_RELEASE_SIGNING == 'true' }}
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          mkdir -p signing
+          printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 -d > signing/release.keystore
+          printf 'storeFile=signing/release.keystore\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+            "$RELEASE_KEYSTORE_PASSWORD" "$RELEASE_KEY_ALIAS" "$RELEASE_KEY_PASSWORD" \
+            > signing/keystore.properties
+          test -s signing/release.keystore
+
+      - name: Build signed release APK
+        if: ${{ env.HAS_RELEASE_SIGNING == 'true' }}
+        run: ./gradlew --no-daemon --stacktrace assembleRelease
+
+      - name: Verify release signing certificate
+        if: ${{ env.HAS_RELEASE_SIGNING == 'true' }}
+        env:
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          apks=(app/build/outputs/apk/release/*.apk)
+          test "${#apks[@]}" -ge 1
+          APK="${apks[0]}"
+          echo "Verifying signature of $APK"
+          CERTS=$("$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs "$APK")
+          printf '%s\n' "$CERTS"
+          APK_SHA=$(printf '%s\n' "$CERTS" \
+            | sed -n 's/.*certificate SHA-256 digest: //p' | head -n 1 \
+            | tr -d ':' | tr 'A-F' 'a-f')
+          KS_SHA=$(keytool -list -keystore signing/release.keystore \
+            -storepass "$RELEASE_KEYSTORE_PASSWORD" -alias "$RELEASE_KEY_ALIAS" 2>/dev/null \
+            | sed -n 's/.*SHA256: //p' | head -n 1 \
+            | tr -d ':' | tr 'A-F' 'a-f')
+          # Baseline certificate from signing/README.md — the first release key.
+          EXPECTED_SHA256="c653f9a5b8609fb3bb2dad6872ba89017c1edb7eaae00396c122d3c32896e866"
+          echo "APK signer SHA-256:      $APK_SHA"
+          echo "Keystore SHA-256:        $KS_SHA"
+          echo "Baseline release SHA-256: $EXPECTED_SHA256"
+          test -n "$APK_SHA"
+          test "$APK_SHA" = "$KS_SHA"
+          test "$APK_SHA" = "$EXPECTED_SHA256"
+          echo "Release signature verified against the baseline certificate."
+
+      - name: Upload signed release APK
+        if: ${{ env.HAS_RELEASE_SIGNING == 'true' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: ibisrust-noir-release-apk
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+          retention-days: 90

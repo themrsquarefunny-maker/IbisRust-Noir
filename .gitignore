@@ -18,3 +18,8 @@ __pycache__/
 # OS files
 .DS_Store
 Thumbs.db
+
+# Persistent release signing credentials — never committed.
+signing/keystore.properties
+signing/*.keystore
+signing/*.jks
