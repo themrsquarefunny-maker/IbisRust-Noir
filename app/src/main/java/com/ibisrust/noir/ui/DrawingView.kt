@@ -96,7 +96,7 @@ class DrawingView(
     private val displayPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        color = Color.rgb(76, 83, 108)
+        color = Color.rgb(96, 96, 96)
     }
     private val checkerPaint = Paint()
     private var checkerBitmap: Bitmap? = null

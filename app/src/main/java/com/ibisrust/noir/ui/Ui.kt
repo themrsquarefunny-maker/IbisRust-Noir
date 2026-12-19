@@ -10,16 +10,17 @@ import android.widget.TextView
 
 /** Native Material-inspired widgets kept dependency-free for API 24 devices. */
 object Ui {
-    val BACKGROUND: Int = Color.rgb(16, 19, 29)
-    val CANVAS_BACKGROUND: Int = Color.rgb(9, 11, 18)
-    val SURFACE: Int = Color.rgb(25, 29, 43)
-    val SURFACE_ALT: Int = Color.rgb(35, 40, 58)
-    val TEXT: Int = Color.rgb(242, 244, 251)
-    val MUTED: Int = Color.rgb(157, 166, 190)
-    val ACCENT: Int = Color.rgb(156, 140, 255)
-    val ACCENT_DARK: Int = Color.rgb(75, 63, 137)
-    val CYAN: Int = Color.rgb(101, 214, 196)
-    val DANGER: Int = Color.rgb(255, 112, 132)
+    // IbisPaint-inspired Classic Dark: neutral charcoal surfaces and a clear blue accent.
+    val BACKGROUND: Int = Color.rgb(32, 33, 36)
+    val CANVAS_BACKGROUND: Int = Color.rgb(24, 25, 27)
+    val SURFACE: Int = Color.rgb(48, 49, 52)
+    val SURFACE_ALT: Int = Color.rgb(62, 63, 66)
+    val TEXT: Int = Color.rgb(241, 241, 241)
+    val MUTED: Int = Color.rgb(176, 176, 176)
+    val ACCENT: Int = Color.rgb(33, 150, 243)
+    val ACCENT_DARK: Int = Color.rgb(25, 118, 210)
+    val CYAN: Int = Color.rgb(79, 195, 247)
+    val DANGER: Int = Color.rgb(255, 82, 82)
 
     fun dp(context: Context, value: Number): Int =
         (value.toFloat() * context.resources.displayMetrics.density + 0.5f).toInt()
@@ -60,7 +61,7 @@ object Ui {
         background = rounded(
             when {
                 primary -> ACCENT_DARK
-                danger -> Color.rgb(60, 30, 45)
+                danger -> Color.rgb(69, 35, 35)
                 else -> SURFACE_ALT
             }, 12f, context
         )
@@ -82,7 +83,7 @@ object Ui {
         layoutParams = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, dp(context, 1)
         )
-        setBackgroundColor(Color.rgb(52, 58, 78))
+        setBackgroundColor(Color.rgb(82, 82, 82))
     }
 
     fun space(context: Context, heightDp: Number = 12): View = View(context).apply {

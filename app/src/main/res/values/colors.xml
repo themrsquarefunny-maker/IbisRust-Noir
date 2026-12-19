@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="notification_background">#FF10131D</color>
-    <color name="accent">#FF9C8CFF</color>
+    <!-- Classic Dark system surfaces with an IbisPaint-inspired blue accent. -->
+    <color name="notification_background">#FF202124</color>
+    <color name="accent">#FF2196F3</color>
+    <color name="accent_dark">#FF1976D2</color>
 </resources>

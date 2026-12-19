@@ -3,6 +3,8 @@
     <style name="Theme.IbisRustNoir" parent="android:Theme.Material.NoActionBar">
         <item name="android:fontFamily">sans</item>
         <item name="android:windowBackground">@color/notification_background</item>
+        <item name="android:colorPrimary">@color/accent</item>
+        <item name="android:colorPrimaryDark">@color/accent_dark</item>
         <item name="android:colorAccent">@color/accent</item>
         <item name="android:navigationBarColor">@color/notification_background</item>
         <item name="android:statusBarColor">@color/notification_background</item>
