@@ -4,10 +4,10 @@ import android.app.AlertDialog
 import android.content.Context
 import android.graphics.Color
 import android.text.InputType
-import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.TextView
 import com.ibisrust.noir.model.EditorDocument
 import com.ibisrust.noir.model.EditorState
 
@@ -16,18 +16,18 @@ object CanvasDialogs {
         var background = Color.TRANSPARENT
         val width = input(context, "Width", "1024")
         val height = input(context, "Height", "1024")
-        val backgroundButton = backgroundButton(context, background)
-        val content = form(context, width, height, backgroundButton)
+        val backgroundRow = backgroundRow(context, background)
+        val content = form(context, width, height, backgroundRow)
         val dialog = AlertDialog.Builder(context)
             .setTitle("New canvas")
             .setView(content)
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Create", null)
             .create()
-        backgroundButton.setOnClickListener {
+        backgroundRow.row.setOnClickListener {
             ColorPickerDialog(context, background) { color ->
                 background = color
-                updateBackgroundButton(backgroundButton, color)
+                updateBackground(backgroundRow, color)
             }.show()
         }
         dialog.setOnShowListener {
@@ -50,18 +50,18 @@ object CanvasDialogs {
         var background = state.backgroundColor
         val width = input(context, "Width", state.width.toString())
         val height = input(context, "Height", state.height.toString())
-        val backgroundButton = backgroundButton(context, background)
-        val content = form(context, width, height, backgroundButton)
+        val backgroundRow = backgroundRow(context, background)
+        val content = form(context, width, height, backgroundRow)
         val dialog = AlertDialog.Builder(context)
             .setTitle("Resize canvas")
             .setView(content)
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Apply", null)
             .create()
-        backgroundButton.setOnClickListener {
+        backgroundRow.row.setOnClickListener {
             ColorPickerDialog(context, background) { color ->
                 background = color
-                updateBackgroundButton(backgroundButton, color)
+                updateBackground(backgroundRow, color)
             }.show()
         }
         dialog.setOnShowListener {
@@ -128,21 +128,72 @@ object CanvasDialogs {
         dialog.show()
     }
 
+    /** A checkerboard-backed background selector: swatch plus a readable name. */
+    private class BackgroundRow(val row: LinearLayout, val swatch: ColorSwatchView, val label: TextView)
+
     private fun form(
         context: Context,
         width: EditText,
         height: EditText,
-        backgroundButton: Button
+        background: BackgroundRow
     ): LinearLayout = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(Ui.dp(context, 24), Ui.dp(context, 16), Ui.dp(context, 24), Ui.dp(context, 8))
         addView(Ui.caption(context, "Canvas size in pixels"))
         addView(Ui.space(context, 8))
-        addView(width)
-        addView(Ui.space(context, 8))
-        addView(height)
+        val sizes = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+        }
+        width.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        sizes.addView(width)
+        sizes.addView(Ui.text(context, "×", 16f, Ui.MUTED).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                leftMargin = Ui.dp(context, 8)
+                rightMargin = Ui.dp(context, 8)
+            }
+        })
+        height.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        sizes.addView(height)
+        addView(sizes)
         addView(Ui.space(context, 12))
-        addView(backgroundButton)
+        addView(background.row)
+    }
+
+    private fun backgroundRow(context: Context, color: Int): BackgroundRow {
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            background = Ui.rounded(Ui.SURFACE_ALT, 10f, context)
+            setPadding(Ui.dp(context, 10), Ui.dp(context, 8), Ui.dp(context, 10), Ui.dp(context, 8))
+            isClickable = true
+            isFocusable = true
+        }
+        val swatch = ColorSwatchView(context)
+        swatch.layoutParams = LinearLayout.LayoutParams(Ui.dp(context, 36), Ui.dp(context, 36))
+        swatch.contentDescription = "Canvas background color"
+        row.addView(swatch)
+        row.addView(Ui.horizontalSpace(context, 10))
+        val label = Ui.text(context, "", 14f, Ui.TEXT)
+        label.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        row.addView(label)
+        val result = BackgroundRow(row, swatch, label)
+        updateBackground(result, color)
+        return result
+    }
+
+    private fun updateBackground(background: BackgroundRow, color: Int) {
+        background.swatch.setColor(color)
+        background.label.text = "Background: ${backgroundName(color)}"
+    }
+
+    private fun backgroundName(color: Int): String = when (color) {
+        Color.TRANSPARENT -> "Transparent"
+        Color.WHITE -> "White"
+        Color.BLACK -> "Black"
+        else -> String.format("#%08X", color)
     }
 
     private fun input(context: Context, hint: String, value: String): EditText = EditText(context).apply {
@@ -154,24 +205,6 @@ object CanvasDialogs {
         setHintTextColor(Ui.MUTED)
         background = Ui.rounded(Ui.SURFACE_ALT, 10f, context)
         setPadding(Ui.dp(context, 12), Ui.dp(context, 10), Ui.dp(context, 12), Ui.dp(context, 10))
-    }
-
-    private fun backgroundButton(context: Context, color: Int): Button = Ui.button(context, "") {
-        // The click listener is replaced by the dialog that owns the color picker.
-    }.also { updateBackgroundButton(it, color) }
-
-    private fun updateBackgroundButton(button: Button, color: Int) {
-        val name = when (color) {
-            Color.TRANSPARENT -> "Transparent"
-            Color.WHITE -> "White"
-            Color.BLACK -> "Black"
-            else -> String.format("#%08X", color)
-        }
-        button.text = "Background: $name"
-        button.background = Ui.rounded(color, 12f, button.context)
-        val brightness = (Color.red(color) * 299 + Color.green(color) * 587 +
-            Color.blue(color) * 114) / 1000
-        button.setTextColor(if (brightness > 150) Color.BLACK else Color.WHITE)
     }
 
     private fun validDimensions(width: Int, height: Int): Boolean = try {

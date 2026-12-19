@@ -3,6 +3,7 @@ package com.ibisrust.noir
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.Bundle
@@ -28,6 +29,7 @@ import com.ibisrust.noir.model.EditorDocument
 import com.ibisrust.noir.model.EditorState
 import com.ibisrust.noir.ui.CanvasDialogs
 import com.ibisrust.noir.ui.ColorPickerDialog
+import com.ibisrust.noir.ui.ColorSwatchView
 import com.ibisrust.noir.ui.DrawingView
 import com.ibisrust.noir.ui.LayersDialog
 import com.ibisrust.noir.ui.Tool
@@ -45,16 +47,22 @@ class MainActivity : Activity() {
     private data class PendingExport(val state: EditorState, val name: String, val transparent: Boolean)
     private data class PendingArchive(val request: ProjectRequest)
 
+    /** One slider row: fixed label, seek bar, and a live value badge. */
     private class Slider(
         val container: LinearLayout,
         val seek: SeekBar,
-        val label: TextView,
+        val badge: TextView,
         val name: String,
-        val minimum: Int
+        val minimum: Int,
+        val suffix: String
     ) {
         fun setValue(value: Int) {
             seek.progress = (value - minimum).coerceIn(0, seek.max)
-            label.text = "$name: $value"
+            badge.text = format(value, suffix)
+        }
+
+        companion object {
+            fun format(value: Int, suffix: String): String = "$value$suffix"
         }
     }
 
@@ -74,11 +82,12 @@ class MainActivity : Activity() {
     private var mainRequest = 0L
 
     private var editorTitle: TextView? = null
-    private var colorButton: Button? = null
+    private var colorSwatch: ColorSwatchView? = null
     private var colorHex: TextView? = null
     private var shapeButton: Button? = null
     private var undoButton: Button? = null
     private var redoButton: Button? = null
+    private var layersButton: Button? = null
     private val toolButtons = HashMap<Tool, Button>()
     private var currentTool = Tool.BRUSH
     private var selectedColor = Color.WHITE
@@ -142,7 +151,7 @@ class MainActivity : Activity() {
         document = null
         drawingView = null
         editorTitle = null
-        colorButton = null
+        colorSwatch = null
         colorHex = null
         shapeButton = null
         undoButton = null
@@ -152,32 +161,51 @@ class MainActivity : Activity() {
         clearMainThumbnails()
         recentContainer = null
         recoveryContainer = null
+        layersButton = null
         updateKeepScreenOn()
 
         val scroll = ScrollView(this)
         scroll.setBackgroundColor(Ui.BACKGROUND)
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(Ui.dp(this@MainActivity, 22), Ui.dp(this@MainActivity, 28),
-                Ui.dp(this@MainActivity, 22), Ui.dp(this@MainActivity, 28))
+            setPadding(Ui.dp(this@MainActivity, 20), Ui.dp(this@MainActivity, 26),
+                Ui.dp(this@MainActivity, 20), Ui.dp(this@MainActivity, 32))
         }
-        content.addView(Ui.text(this, "IBISRUST", 34f, Ui.TEXT, true))
-        content.addView(Ui.text(this, "NOIR  /  NATIVE DRAWING STUDIO", 12f, Ui.CYAN, true))
+        // Brand lockup: name, accent rule, and tagline.
+        content.addView(Ui.text(this, "IBISRUST", 32f, Ui.TEXT, true))
+        content.addView(Ui.space(this, 8))
+        content.addView(View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(Ui.dp(this@MainActivity, 44), Ui.dp(this@MainActivity, 4))
+            background = Ui.rounded(Ui.ACCENT, 2f, this@MainActivity)
+        })
+        content.addView(Ui.space(this, 8))
+        content.addView(
+            Ui.text(this, "NOIR  ·  NATIVE DRAWING STUDIO", 11f, Ui.CYAN, true).apply {
+                letterSpacing = 0.18f
+            }
+        )
         content.addView(Ui.space(this, 24))
         content.addView(fullWidth(Ui.button(this, "New canvas", primary = true) {
             CanvasDialogs.newCanvas(this) { width, height, background -> createCanvas(width, height, background) }
         }))
         content.addView(Ui.space(this, 10))
-        content.addView(fullWidth(Ui.button(this, "Open project") { openProjectPicker() }))
-        content.addView(Ui.space(this, 10))
-        content.addView(fullWidth(Ui.button(this, "Settings & customization") { showSettings() }))
+        val menuActions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val openButton = Ui.button(this, "Open project") { openProjectPicker() }
+        openButton.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            rightMargin = Ui.dp(this@MainActivity, 8)
+        }
+        menuActions.addView(openButton)
+        val settingsButton = Ui.button(this, "Settings") { showSettings() }
+        settingsButton.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        menuActions.addView(settingsButton)
+        content.addView(menuActions)
         content.addView(Ui.space(this, 24))
         val recovery = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         recoveryContainer = recovery
         content.addView(recovery)
         content.addView(Ui.sectionTitle(this, "Recent projects"))
         content.addView(Ui.caption(this, "Projects are stored privately on this device"))
-        content.addView(Ui.space(this, 10))
+        content.addView(Ui.space(this, 12))
         val recent = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         recentContainer = recent
         recent.addView(Ui.caption(this, "Loading projects…"))
@@ -228,19 +256,33 @@ class MainActivity : Activity() {
         recycleMainThumbnails()
         if (error != null) recent.addView(Ui.caption(this, "Could not read projects: $error"))
         if (cards.isEmpty() && error == null) {
-            recent.addView(Ui.caption(this, "No projects yet. Create a canvas to get started."))
+            val empty = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = android.view.Gravity.CENTER_HORIZONTAL
+                setPadding(0, Ui.dp(this@MainActivity, 18), 0, Ui.dp(this@MainActivity, 18))
+            }
+            empty.addView(Ui.text(this, "No projects yet", 15f, Ui.MUTED, true))
+            empty.addView(Ui.space(this, 6))
+            empty.addView(Ui.caption(this, "Create a canvas to get started."))
+            recent.addView(empty)
         }
         for ((index, card) in cards.withIndex()) {
             recent.addView(projectCard(card))
             card.thumbnail?.let(mainThumbnails::add)
-            if (index < cards.lastIndex) recent.addView(Ui.space(this, 10))
+            if (index < cards.lastIndex) recent.addView(Ui.space(this, 12))
         }
         recoveryContainer?.removeAllViews()
         if (hasRecovery) {
-            val card = Ui.card(this)
-            card.addView(Ui.text(this, "Unsaved canvas found", 17f, Ui.TEXT, true))
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = Ui.outlined(Ui.SURFACE, Ui.ACCENT, 1.5f, 16f, this@MainActivity)
+                setPadding(Ui.dp(this@MainActivity, 16), Ui.dp(this@MainActivity, 16),
+                    Ui.dp(this@MainActivity, 16), Ui.dp(this@MainActivity, 16))
+                elevation = 2f
+            }
+            card.addView(Ui.text(this, "Unsaved canvas found", 16f, Ui.TEXT, true))
             card.addView(Ui.caption(this, "Restore the latest recovery snapshot."))
-            card.addView(Ui.space(this, 10))
+            card.addView(Ui.space(this, 12))
             card.addView(Ui.button(this, "Recover canvas", primary = true) { recoverProject() })
             recoveryContainer?.addView(card)
             recoveryContainer?.addView(Ui.space(this, 18))
@@ -250,14 +292,17 @@ class MainActivity : Activity() {
     private fun projectCard(card: ProjectCard): LinearLayout {
         val info = card.info
         val container = Ui.card(this)
+        container.isClickable = true
+        container.setOnClickListener { openProject(info.id) }
         val top = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = android.view.Gravity.CENTER_VERTICAL
         }
         val image = ImageView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(Ui.dp(this@MainActivity, 72), Ui.dp(this@MainActivity, 72))
+            layoutParams = LinearLayout.LayoutParams(Ui.dp(this@MainActivity, 64), Ui.dp(this@MainActivity, 64))
             scaleType = ImageView.ScaleType.CENTER_CROP
-            background = Ui.rounded(Ui.SURFACE_ALT, 10f, this@MainActivity)
+            background = Ui.rounded(Ui.SURFACE_ALT, 12f, this@MainActivity)
+            clipToOutline = true
             contentDescription = "${info.name} thumbnail"
             card.thumbnail?.let { setImageBitmap(it) }
         }
@@ -265,15 +310,26 @@ class MainActivity : Activity() {
         top.addView(Ui.horizontalSpace(this, 12))
         val labels = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         labels.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        labels.addView(Ui.text(this, info.name, 17f, Ui.TEXT, true))
+        val name = Ui.text(this, info.name, 16f, Ui.TEXT, true)
+        name.maxLines = 1
+        name.ellipsize = android.text.TextUtils.TruncateAt.END
+        labels.addView(name)
         labels.addView(Ui.caption(this, "${info.width} × ${info.height}  ·  ${formatDate(info.updatedAt)}"))
         top.addView(labels)
         container.addView(top)
+        container.addView(Ui.space(this, 12))
+        container.addView(Ui.divider(this))
         container.addView(Ui.space(this, 10))
-        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        actions.addView(Ui.button(this, "Open", primary = true) { openProject(info.id) })
+        val actions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+        }
+        actions.addView(View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
+        })
+        actions.addView(Ui.button(this, "Open", primary = true, compact = true) { openProject(info.id) })
         actions.addView(Ui.horizontalSpace(this, 8))
-        actions.addView(Ui.button(this, "Delete", danger = true) { confirmDelete(info) })
+        actions.addView(Ui.button(this, "Delete", danger = true, compact = true) { confirmDelete(info) })
         container.addView(actions)
         return container
     }
@@ -391,7 +447,7 @@ class MainActivity : Activity() {
                 Ui.dp(this@MainActivity, 8), Ui.dp(this@MainActivity, 6))
             setBackgroundColor(Ui.SURFACE)
         }
-        topBar.addView(Ui.button(this, "Menu") { showMainMenu() })
+        topBar.addView(Ui.button(this, "Menu", compact = true) { showMainMenu() })
         val title = Ui.text(this, loaded.name, 17f, Ui.TEXT, true)
         title.maxLines = 1
         title.ellipsize = android.text.TextUtils.TruncateAt.END
@@ -407,8 +463,10 @@ class MainActivity : Activity() {
         }
         editorTitle = title
         topBar.addView(title)
-        topBar.addView(Ui.button(this, "Save") { document?.let { queueEditorSave(it, notify = true) } })
-        topBar.addView(Ui.button(this, "PNG") { chooseExport() })
+        topBar.addView(Ui.button(this, "Save", compact = true) {
+            document?.let { queueEditorSave(it, notify = true) }
+        })
+        topBar.addView(Ui.button(this, "PNG", compact = true) { chooseExport() })
         layout.addView(topBar)
 
         val drawing = DrawingView(
@@ -452,24 +510,31 @@ class MainActivity : Activity() {
             setPadding(Ui.dp(this@MainActivity, 10), Ui.dp(this@MainActivity, 8),
                 Ui.dp(this@MainActivity, 10), Ui.dp(this@MainActivity, 8))
         }
+        // Color row: swatch with transparency checkerboard, live HEX, shape fill toggle.
         val colorRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = android.view.Gravity.CENTER_VERTICAL
         }
-        val color = Ui.button(this, "Color") {
-            ColorPickerDialog(this, selectedColor) { picked ->
-                selectedColor = picked
-                drawingView?.setColor(picked)
-                updateColorControls()
-            }.show()
+        val colorTarget = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { openColorPicker() }
         }
-        colorButton = color
-        colorRow.addView(color)
-        val hexLabel = Ui.caption(this, formatColorHex(selectedColor))
-        colorHex = hexLabel
+        colorTarget.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        val swatch = ColorSwatchView(this)
+        swatch.layoutParams = LinearLayout.LayoutParams(Ui.dp(this, 40), Ui.dp(this, 40))
+        swatch.contentDescription = "Current color. Tap to open the color picker."
+        colorSwatch = swatch
+        colorTarget.addView(swatch)
+        colorTarget.addView(Ui.horizontalSpace(this, 10))
+        val hexLabel = Ui.text(this, formatColorHex(selectedColor), 14f, Ui.TEXT, true)
         hexLabel.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        colorRow.addView(hexLabel)
-        val filled = Ui.button(this, "Filled: off") {
+        colorHex = hexLabel
+        colorTarget.addView(hexLabel)
+        colorRow.addView(colorTarget)
+        val filled = Ui.button(this, "Filled: off", compact = true) {
             val drawing = drawingView
             if (drawing != null) {
                 drawing.setShapeFilled(!drawing.shapeFilled)
@@ -479,33 +544,31 @@ class MainActivity : Activity() {
         shapeButton = filled
         colorRow.addView(filled)
         options.addView(colorRow)
+        options.addView(Ui.space(this, 6))
 
-        val sizeOpacity = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val size = editorSlider("Size", 1, 200, (brushSize - 1f).toInt().coerceIn(0, 199)) { value ->
+        // One full-width row per parameter: label, slider, live value badge.
+        options.addView(editorSlider("Size", 1, 200, (brushSize - 1f).toInt().coerceIn(0, 199), " px") { value ->
             brushSize = value.toFloat()
             drawingView?.setBrushSize(brushSize)
-        }
-        val opacity = editorSlider("Opacity", 1, 100, (brushOpacity * 100f).toInt().coerceIn(1, 100)) { value ->
+        }.container)
+        options.addView(editorSlider("Opacity", 1, 100, (brushOpacity * 100f).toInt().coerceIn(1, 100), "%") { value ->
             brushOpacity = value / 100f
             drawingView?.setBrushOpacity(brushOpacity)
-        }
-        sizeOpacity.addView(size.container)
-        sizeOpacity.addView(opacity.container)
-        options.addView(sizeOpacity)
-
-        val smoothingRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = android.view.Gravity.CENTER_VERTICAL
-        }
-        val smooth = editorSlider("Smoothing", 0, 100, (smoothing * 100f).toInt()) { value ->
+        }.container)
+        options.addView(editorSlider("Smoothing", 0, 100, (smoothing * 100f).toInt(), "") { value ->
             smoothing = value / 100f
             drawingView?.setSmoothing(smoothing)
-        }
-        smoothingRow.addView(smooth.container)
-        smoothingRow.addView(Ui.button(this, "Fit") { drawingView?.fitCanvas() })
-        options.addView(smoothingRow)
+        }.container)
         updateColorControls()
         return options
+    }
+
+    private fun openColorPicker() {
+        ColorPickerDialog(this, selectedColor) { picked ->
+            selectedColor = picked
+            drawingView?.setColor(picked)
+            updateColorControls()
+        }.show()
     }
 
     private fun buildToolBar(): HorizontalScrollView {
@@ -514,11 +577,12 @@ class MainActivity : Activity() {
         scroll.isFillViewport = true
         val tools = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
             setPadding(Ui.dp(this@MainActivity, 8), Ui.dp(this@MainActivity, 6),
                 Ui.dp(this@MainActivity, 8), Ui.dp(this@MainActivity, 6))
         }
         for (tool in Tool.values()) {
-            val button = Ui.button(this, tool.label) { selectTool(tool) }
+            val button = Ui.button(this, tool.label, compact = true) { selectTool(tool) }
             toolButtons[tool] = button
             tools.addView(button)
             tools.addView(Ui.horizontalSpace(this, 6))
@@ -533,31 +597,37 @@ class MainActivity : Activity() {
         scroll.setBackgroundColor(Ui.BACKGROUND)
         val actions = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
             setPadding(Ui.dp(this@MainActivity, 8), Ui.dp(this@MainActivity, 6),
                 Ui.dp(this@MainActivity, 8), Ui.dp(this@MainActivity, 6))
         }
-        actions.addView(Ui.button(this, "Layers") {
-            val current = document
-            if (current != null) {
-                drawingView?.cancelStroke()
-                LayersDialog(this, current) { updateEditorControls() }.show()
-            }
-        })
-        val undo = Ui.button(this, "Undo") { drawingView?.undo() }
-        val redo = Ui.button(this, "Redo") { drawingView?.redo() }
+        actions.addView(Ui.button(this, "Fit", compact = true) { drawingView?.fitCanvas() })
+        actions.addView(Ui.horizontalSpace(this, 6))
+        val undo = Ui.button(this, "Undo", compact = true) { drawingView?.undo() }
+        val redo = Ui.button(this, "Redo", compact = true) { drawingView?.redo() }
         undoButton = undo
         redoButton = redo
         actions.addView(undo)
         actions.addView(Ui.horizontalSpace(this, 6))
         actions.addView(redo)
         actions.addView(Ui.horizontalSpace(this, 6))
-        actions.addView(Ui.button(this, "Clear layer") {
+        val layers = Ui.button(this, "Layers", compact = true) {
+            val current = document
+            if (current != null) {
+                drawingView?.cancelStroke()
+                LayersDialog(this, current) { updateEditorControls() }.show()
+            }
+        }
+        layersButton = layers
+        actions.addView(layers)
+        actions.addView(Ui.horizontalSpace(this, 6))
+        actions.addView(Ui.button(this, "Clear layer", compact = true) {
             if (drawingView?.clearActiveLayer() == false) toast("Could not clear this layer")
         })
         actions.addView(Ui.horizontalSpace(this, 6))
-        actions.addView(Ui.button(this, "Backup") { chooseArchiveExport() })
+        actions.addView(Ui.button(this, "Backup", compact = true) { chooseArchiveExport() })
         actions.addView(Ui.horizontalSpace(this, 6))
-        actions.addView(Ui.button(this, "Resize") {
+        actions.addView(Ui.button(this, "Resize", compact = true) {
             val current = document
             if (current != null) {
                 CanvasDialogs.resize(this, current.snapshot()) { width, height, background ->
@@ -578,8 +648,9 @@ class MainActivity : Activity() {
     private fun updateToolButtons() {
         for ((tool, button) in toolButtons) {
             val selected = tool == currentTool
-            button.background = Ui.rounded(if (selected) Ui.ACCENT_DARK else Ui.SURFACE_ALT, 12f, this)
-            button.setTextColor(if (selected) Color.WHITE else Ui.TEXT)
+            button.background = Ui.rounded(if (selected) Ui.ACCENT_DARK else Color.TRANSPARENT, 14f, this)
+            button.setTextColor(if (selected) Color.WHITE else Ui.MUTED)
+            button.typeface = if (selected) android.graphics.Typeface.DEFAULT_BOLD else android.graphics.Typeface.DEFAULT
         }
     }
 
@@ -589,16 +660,18 @@ class MainActivity : Activity() {
         redoButton?.isEnabled = document?.canRedo == true
         undoButton?.alpha = if (undoButton?.isEnabled == true) 1f else 0.45f
         redoButton?.alpha = if (redoButton?.isEnabled == true) 1f else 0.45f
+        val layerCount = document?.state?.layers?.size ?: 1
+        val layersText = "Layers · $layerCount"
+        layersButton?.let { button -> if (button.text?.toString() != layersText) button.text = layersText }
         updateColorControls()
     }
 
     private fun updateColorControls() {
-        val button = colorButton ?: return
-        button.background = Ui.rounded(selectedColor, 12f, this)
-        val brightness = (Color.red(selectedColor) * 299 + Color.green(selectedColor) * 587 +
-            Color.blue(selectedColor) * 114) / 1000
-        button.setTextColor(if (brightness > 150) Color.BLACK else Color.WHITE)
-        colorHex?.text = formatColorHex(selectedColor)
+        colorSwatch?.setColor(selectedColor)
+        colorHex?.let { label ->
+            val formatted = formatColorHex(selectedColor)
+            if (label.text?.toString() != formatted) label.text = formatted
+        }
         shapeButton?.text = "Filled: ${if (drawingView?.shapeFilled == true) "on" else "off"}"
     }
 
@@ -609,30 +682,44 @@ class MainActivity : Activity() {
         minimum: Int,
         maximum: Int,
         progress: Int,
+        suffix: String,
         onChange: (Int) -> Unit
     ): Slider {
         val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            setPadding(0, Ui.dp(this@MainActivity, 3), 0, Ui.dp(this@MainActivity, 3))
         }
-        val label = Ui.caption(this, "$name: ${minimum + progress}")
+        val label = Ui.text(this, name, 13f, Ui.MUTED)
+        label.layoutParams = LinearLayout.LayoutParams(
+            Ui.dp(this, 64), LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+        container.addView(label)
+        val badge = Ui.badge(this, Slider.format(minimum + progress, suffix))
         val seek = SeekBar(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             max = maximum - minimum
-            this.progress = progress.coerceIn(0, max)
+            setProgressTintList(ColorStateList.valueOf(Ui.ACCENT))
+            setThumbTintList(ColorStateList.valueOf(Ui.ACCENT))
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(seekBar: SeekBar?, value: Int, fromUser: Boolean) {
-                    if (fromUser) {
-                        label.text = "$name: ${minimum + value}"
-                        onChange(minimum + value)
-                    }
+                    badge.text = Slider.format(minimum + value, suffix)
+                    if (fromUser) onChange(minimum + value)
                 }
                 override fun onStartTrackingTouch(seekBar: SeekBar?) {}
                 override fun onStopTrackingTouch(seekBar: SeekBar?) {}
             })
+            this.progress = progress.coerceIn(0, max)
         }
-        container.addView(label)
         container.addView(seek)
-        return Slider(container, seek, label, name, minimum)
+        badge.layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { leftMargin = Ui.dp(this@MainActivity, 8) }
+        container.addView(badge)
+        return Slider(container, seek, badge, name, minimum, suffix)
     }
 
     private fun chooseExport() {
@@ -753,44 +840,72 @@ class MainActivity : Activity() {
         clearMainThumbnails()
         updateKeepScreenOn()
         val scroll = ScrollView(this)
+        scroll.setBackgroundColor(Ui.BACKGROUND)
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(Ui.dp(this@MainActivity, 22), Ui.dp(this@MainActivity, 24),
-                Ui.dp(this@MainActivity, 22), Ui.dp(this@MainActivity, 24))
+            setPadding(Ui.dp(this@MainActivity, 20), Ui.dp(this@MainActivity, 24),
+                Ui.dp(this@MainActivity, 20), Ui.dp(this@MainActivity, 32))
         }
-        content.addView(Ui.sectionTitle(this, "Settings"))
+        content.addView(Ui.text(this, "Settings", 24f, Ui.TEXT, true))
+        content.addView(Ui.space(this, 4))
         content.addView(Ui.caption(this, "Preferences are saved automatically"))
-        content.addView(Ui.space(this, 18))
-        content.addView(settingSwitch("Auto-save", "Save project snapshots while editing", settings.autoSave) { value ->
+        content.addView(Ui.space(this, 20))
+
+        content.addView(Ui.text(this, "Saving", 16f, Ui.TEXT, true))
+        content.addView(Ui.space(this, 8))
+        val saving = settingsCard()
+        saving.addView(settingSwitch("Auto-save", "Save project snapshots while editing", settings.autoSave) { value ->
             settings.autoSave = value
             if (!value) autoSaveRunnable?.let { runnable -> handler.removeCallbacks(runnable) }
         })
-        content.addView(preferenceSlider("Auto-save interval", 15, 300, settings.autoSaveIntervalSeconds) { value ->
+        saving.addView(Ui.divider(this))
+        saving.addView(preferenceSlider("Auto-save interval", 15, 300, settings.autoSaveIntervalSeconds) { value ->
             settings.autoSaveIntervalSeconds = value
         })
-        content.addView(settingSwitch("Keep screen on", "Prevent sleep while drawing", settings.keepScreenOn) { value ->
+        content.addView(saving)
+        content.addView(Ui.space(this, 18))
+
+        content.addView(Ui.text(this, "Display", 16f, Ui.TEXT, true))
+        content.addView(Ui.space(this, 8))
+        val display = settingsCard()
+        display.addView(settingSwitch("Keep screen on", "Prevent sleep while drawing", settings.keepScreenOn) { value ->
             settings.keepScreenOn = value
             updateKeepScreenOn()
         })
-        content.addView(settingSwitch("Reduce motion", "Disable short screen transitions", settings.reduceMotion) { value ->
+        display.addView(Ui.divider(this))
+        display.addView(settingSwitch("Reduce motion", "Disable short screen transitions", settings.reduceMotion) { value ->
             settings.reduceMotion = value
         })
-        content.addView(Ui.space(this, 12))
-        content.addView(Ui.sectionTitle(this, "Performance"))
+        content.addView(display)
+        content.addView(Ui.space(this, 18))
+
+        content.addView(Ui.text(this, "Performance", 16f, Ui.TEXT, true))
+        content.addView(Ui.space(this, 4))
         content.addView(Ui.caption(this, "Lower history budgets reduce memory use without reducing canvas quality."))
-        content.addView(preferenceSlider("History entries", 4, 64, settings.historyEntries) { value ->
+        content.addView(Ui.space(this, 8))
+        val performance = settingsCard()
+        performance.addView(preferenceSlider("History entries", 4, 64, settings.historyEntries) { value ->
             settings.historyEntries = value
             document?.setHistoryBudget(value, settings.historyBytes)
         })
-        content.addView(preferenceSlider("History memory (MB)", 8, 256, settings.historyMegabytes) { value ->
+        performance.addView(Ui.divider(this))
+        performance.addView(preferenceSlider("History memory (MB)", 8, 256, settings.historyMegabytes) { value ->
             settings.historyMegabytes = value
             document?.setHistoryBudget(settings.historyEntries, settings.historyBytes)
         })
-        content.addView(Ui.space(this, 20))
+        content.addView(performance)
+        content.addView(Ui.space(this, 24))
         content.addView(fullWidth(Ui.button(this, "Back to menu", primary = true) { showMainMenu() }))
         scroll.addView(content)
         root.addView(scroll)
         animateIn(scroll)
+    }
+
+    private fun settingsCard(): LinearLayout = Ui.card(this).apply {
+        setPadding(
+            Ui.dp(this@MainActivity, 16), Ui.dp(this@MainActivity, 4),
+            Ui.dp(this@MainActivity, 16), Ui.dp(this@MainActivity, 4)
+        )
     }
 
     private fun settingSwitch(
@@ -806,7 +921,7 @@ class MainActivity : Activity() {
         }
         val labels = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         labels.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        labels.addView(Ui.text(this, title, 16f, Ui.TEXT, true))
+        labels.addView(Ui.text(this, title, 15f, Ui.TEXT, true))
         labels.addView(Ui.caption(this, description))
         row.addView(labels)
         row.addView(Switch(this).apply {
@@ -825,15 +940,26 @@ class MainActivity : Activity() {
     ): LinearLayout {
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(0, Ui.dp(this@MainActivity, 8), 0, Ui.dp(this@MainActivity, 8))
+            setPadding(0, Ui.dp(this@MainActivity, 10), 0, Ui.dp(this@MainActivity, 10))
         }
-        val label = Ui.caption(this, "$name: $value")
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+        }
+        val label = Ui.text(this, name, 14f, Ui.TEXT)
+        label.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        header.addView(label)
+        val badge = Ui.badge(this, value.toString())
+        header.addView(badge)
+        container.addView(header)
+        container.addView(Ui.space(this, 4))
         val seek = SeekBar(this).apply {
             max = maximum - minimum
-            progress = (value - minimum).coerceIn(0, max)
+            setProgressTintList(ColorStateList.valueOf(Ui.ACCENT))
+            setThumbTintList(ColorStateList.valueOf(Ui.ACCENT))
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                    if (fromUser) label.text = "$name: ${minimum + progress}"
+                    badge.text = (minimum + progress).toString()
                 }
                 override fun onStartTrackingTouch(seekBar: SeekBar?) {}
                 override fun onStopTrackingTouch(seekBar: SeekBar?) {
@@ -841,8 +967,8 @@ class MainActivity : Activity() {
                     onChange(minimum + current.progress)
                 }
             })
+            this.progress = (value - minimum).coerceIn(0, max)
         }
-        container.addView(label)
         container.addView(seek)
         return container
     }
