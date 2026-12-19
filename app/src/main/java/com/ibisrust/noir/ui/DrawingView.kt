@@ -50,8 +50,6 @@ class DrawingView(
     private val onColorChanged: (Int) -> Unit,
     private val onMessage: (String) -> Unit
 ) : View(context) {
-    private enum class Gesture { NONE, DRAW, PAN, TRANSFORM }
-
     private inner class StrokeSession(
         val base: EditorState,
         val index: Int,
@@ -88,6 +86,9 @@ class DrawingView(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val fillExecutor = Executors.newSingleThreadExecutor()
     @Volatile private var detached = false
+    private val touchState = TouchGestureState()
+    private var pendingX = 0f
+    private var pendingY = 0f
 
     private val matrix = Matrix()
     private val inverseMatrix = Matrix()
@@ -102,7 +103,6 @@ class DrawingView(
     private var checkerBitmap: Bitmap? = null
     private var displayBitmap: Bitmap? = null
     private var session: StrokeSession? = null
-    private var gesture = Gesture.NONE
     private var activePointerId = -1
     private var lastX = 0f
     private var lastY = 0f
@@ -199,6 +199,14 @@ class DrawingView(
     fun flatten(transparent: Boolean): Bitmap? = document.flatten(transparent)
 
     fun cancelStroke() {
+        touchState.reset()
+        pendingX = 0f
+        pendingY = 0f
+        discardActiveStroke()
+    }
+
+    /** Drops the in-progress stroke preview without touching gesture state. */
+    private fun discardActiveStroke() {
         val current = session ?: return
         discardSession(current)
         renderDocument()
@@ -238,39 +246,29 @@ class DrawingView(
                 lastX = event.x
                 lastY = event.y
                 mapPoint(event.x, event.y)
-                if (tool == Tool.PAN || !insideCanvas()) {
-                    gesture = Gesture.PAN
-                } else when (tool) {
-                    Tool.FILL -> {
-                        fillAt(mapped[0], mapped[1])
-                        gesture = Gesture.NONE
-                    }
-                    Tool.PICKER -> {
-                        pickAt(mapped[0], mapped[1])
-                        gesture = Gesture.NONE
-                    }
-                    else -> {
-                        gesture = if (beginStroke(mapped[0], mapped[1])) Gesture.DRAW else Gesture.NONE
-                    }
+                val mode = when (tool) {
+                    Tool.FILL -> TouchMode.FILL
+                    Tool.PICKER -> TouchMode.PICK
+                    Tool.PAN -> TouchMode.PAN
+                    else -> TouchMode.DRAW
                 }
+                applyInstructions(touchState.down(mode, insideCanvas()), event)
                 parent?.requestDisallowInterceptTouchEvent(true)
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
                 if (event.pointerCount >= 2) {
-                    if (gesture == Gesture.DRAW) finishStroke()
-                    gesture = Gesture.TRANSFORM
-                    rememberTransform(event)
+                    applyInstructions(touchState.pointerDown(event.pointerCount), event)
                 }
             }
-            MotionEvent.ACTION_MOVE -> when (gesture) {
-                Gesture.DRAW -> {
+            MotionEvent.ACTION_MOVE -> when (touchState.gesture) {
+                TouchGesture.DRAW -> {
                     val index = event.findPointerIndex(activePointerId)
                     if (index >= 0) {
                         mapPoint(event.getX(index), event.getY(index))
                         continueStroke(mapped[0], mapped[1])
                     }
                 }
-                Gesture.PAN -> {
+                TouchGesture.PAN -> {
                     val index = event.findPointerIndex(activePointerId)
                     if (index >= 0) {
                         val dx = event.getX(index) - lastX
@@ -281,37 +279,58 @@ class DrawingView(
                         invalidate()
                     }
                 }
-                Gesture.TRANSFORM -> if (event.pointerCount >= 2) updateTransform(event)
-                Gesture.NONE -> Unit
+                TouchGesture.TRANSFORM -> if (event.pointerCount >= 2) updateTransform(event)
+                TouchGesture.NONE -> Unit
             }
             MotionEvent.ACTION_POINTER_UP -> {
-                if (gesture == Gesture.TRANSFORM) {
-                    if (event.pointerCount == 2) {
-                        val remaining = if (event.actionIndex == 0) 1 else 0
-                        activePointerId = event.getPointerId(remaining)
-                        lastX = event.getX(remaining)
-                        lastY = event.getY(remaining)
-                        gesture = Gesture.PAN
-                    } else {
-                        gesture = Gesture.NONE
-                    }
-                }
+                applyInstructions(touchState.pointerUp(event.pointerCount), event)
             }
             MotionEvent.ACTION_UP -> {
-                if (gesture == Gesture.DRAW) finishStroke()
-                gesture = Gesture.NONE
+                applyInstructions(touchState.up(), event)
                 activePointerId = -1
                 parent?.requestDisallowInterceptTouchEvent(false)
                 performClick()
             }
             MotionEvent.ACTION_CANCEL -> {
-                if (gesture == Gesture.DRAW) cancelStroke()
-                gesture = Gesture.NONE
+                applyInstructions(touchState.cancel(), event)
                 activePointerId = -1
                 parent?.requestDisallowInterceptTouchEvent(false)
             }
         }
         return true
+    }
+
+    private fun applyInstructions(instructions: List<TouchInstruction>, event: MotionEvent) {
+        for (instruction in instructions) {
+            when (instruction) {
+                TouchInstruction.StartPan -> Unit
+                TouchInstruction.BeginStroke -> {
+                    if (!beginStroke(mapped[0], mapped[1])) touchState.reset()
+                }
+                TouchInstruction.CommitStroke -> finishStroke()
+                TouchInstruction.CancelStroke -> discardActiveStroke()
+                TouchInstruction.CancelPending -> {
+                    pendingX = 0f
+                    pendingY = 0f
+                }
+                TouchInstruction.BeginTransform -> rememberTransform(event)
+                TouchInstruction.SwitchToPan -> {
+                    val remaining = if (event.actionIndex == 0) 1 else 0
+                    activePointerId = event.getPointerId(remaining)
+                    lastX = event.getX(remaining)
+                    lastY = event.getY(remaining)
+                }
+                is TouchInstruction.ArmPending -> {
+                    pendingX = mapped[0]
+                    pendingY = mapped[1]
+                }
+                is TouchInstruction.ExecutePending -> when (instruction.kind) {
+                    TouchPending.FILL -> fillAt(pendingX, pendingY)
+                    TouchPending.PICK -> pickAt(pendingX, pendingY)
+                    TouchPending.NONE -> Unit
+                }
+            }
+        }
     }
 
     override fun performClick(): Boolean {

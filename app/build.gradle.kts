@@ -1,7 +1,33 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
+
+// ---------------------------------------------------------------------------
+// Persistent release signing.
+//
+// One reusable keystore lives at signing/release.keystore (gitignored) with
+// credentials in signing/keystore.properties (gitignored). CI materializes the
+// same two files from repository secrets. Nothing here generates or rotates a
+// key: if the properties file or any required value is absent, the release
+// build stays unsigned rather than inventing credentials. Passwords never
+// appear in this file, in the repository, or in build logs.
+// ---------------------------------------------------------------------------
+val releaseSigning = Properties().apply {
+    val file = rootProject.file("signing/keystore.properties")
+    if (file.exists()) file.inputStream().use { load(it) }
+}
+fun releaseSigningValue(key: String): String? =
+    releaseSigning.getProperty(key)?.trim()?.takeIf { it.isNotEmpty() }
+
+val releaseStorePath = releaseSigningValue("storeFile")
+val releaseStorePassword = releaseSigningValue("storePassword")
+val releaseKeyAlias = releaseSigningValue("keyAlias")
+val releaseKeyPassword = releaseSigningValue("keyPassword")
+val releaseSigningReady = releaseStorePath != null &&
+    releaseStorePassword != null && releaseKeyAlias != null && releaseKeyPassword != null
 
 android {
     namespace = "com.ibisrust.noir"
@@ -25,10 +51,22 @@ android {
         }
     }
 
+    signingConfigs {
+        if (releaseSigningReady) {
+            create("release") {
+                storeFile = rootProject.file(releaseStorePath!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            signingConfig = signingConfigs.findByName("release")
         }
     }
 

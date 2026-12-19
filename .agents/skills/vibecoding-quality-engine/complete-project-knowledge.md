@@ -14,7 +14,8 @@ file can also be used independently for feature-level questions after the contin
 snapshot has established which revision is current.
 
 The reference describes the current source on `main` (`c0fb185`, the squashed re-upload)
-plus the F-004 UI/UX refinement delivered from branch `arena/e080bfda-ibisrust-noir`.
+plus the F-004 UI/UX refinement (PR #5, merged) and the F-005 workspace/multitouch/signing
+work delivered from branch `arena/e080bfda-ibisrust-noir`.
 “Implemented” means present in source; it does not imply on-device verification.
 Update this file and the continuity file together whenever a feature, architecture,
 procedure, configuration, or development state changes. The general quality-engine
@@ -100,11 +101,11 @@ action rail — so primary controls stay within thumb reach.
 
 | Area | Controls and behavior |
 |---|---|
-| Top bar | Compact `Menu` (returns to the main screen and queues a save), the project title (tap → `Project name` rename dialog), compact `Save` (queues a save with a success toast), compact `PNG` (export options, then SAF). |
-| Options panel | `SURFACE` block. Row 1: a 40 dp `ColorSwatchView` (checkerboard-backed) plus the live `#AARRGGBB` hex label — the whole target opens the color picker — and a compact `Filled: off/on` shape toggle. Rows 2–4: full-width slider rows `Size` (1–200, suffix ` px`), `Opacity` (1–100, suffix `%`), `Smoothing` (0–100), each `[label 64 dp][SeekBar][live value badge]` with accent-tinted seek bars. |
-| Tool rail | Horizontal scroll bar (`SURFACE_ALT`) with compact buttons for `Brush`, `Pencil`, `Eraser`, `Fill`, `Picker`, `Line`, `Rectangle`, `Oval`, `Pan`. The active tool uses an `ACCENT_DARK` pill, white bold text; inactive tools are transparent with muted text. |
-| Action rail | Horizontal scroll bar (`BACKGROUND`) with compact `Fit`, `Undo`, `Redo`, `Layers · n` (live layer count), `Clear layer`, `Backup`, `Resize`. Undo/redo are enabled only when history is available. `Backup` exports a custom `.ibis` ZIP through SAF. |
-| Canvas | Displays the document over a transparency checkerboard and border. Touch drawing, picking, filling, panning, and two-finger transforms are handled here. |
+| Top bar | Compact `Menu` (returns to the main screen and queues a save), then — since F-005 — compact **Undo/Redo arrow icons** (36–42 dp `ImageView`s with `ic_undo`/`ic_redo` vectors on `SURFACE_ALT` rounds, dimmed to 0.45 alpha when history is unavailable), the project title (tap → `Project name` rename dialog), compact `Save` (queues a save with a success toast), compact `PNG` (export options, then SAF). |
+| Options panel | `SURFACE` block. Row 1: a 40 dp `ColorSwatchView` (checkerboard-backed) plus the live `#AARRGGBB` hex label — the whole target opens the color picker. Row 2 (F-005, **contextual**): the unified Shape selector — `Line` / `Rectangle` / `Oval` segment buttons plus the `Filled: off/on` toggle — visible only while a shape tool is active; `Filled` is disabled (alpha 0.45) for `Line`. Rows 3–5: full-width slider rows `Size` (1–200, suffix ` px`), `Opacity` (1–100, suffix `%`), `Smoothing` (0–100), each `[label 64 dp][SeekBar][live value badge]` with accent-tinted seek bars. Last row: a 12 sp muted **tool hint caption** (`toolHintText`) describing the active tool's one- and two-finger behavior. |
+| Tool rail | Horizontal scroll bar (`SURFACE_ALT`) in fixed order: `Brush`, `Pencil`, `Eraser`, `Fill`, `Picker`, **`Shape` group button** (F-005; activates the last-used shape tool, default `Line`), `Pan`. The `Shape` button highlights whenever `Line`/`Rectangle`/`Oval` is active. The active tool uses an `ACCENT_DARK` pill, white bold text; inactive tools are transparent with muted text. (Line/Rectangle/Oval no longer have individual rail buttons — they live in the options-panel selector; behavior and native IDs are unchanged.) |
+| Action rail | Horizontal scroll bar (`BACKGROUND`) with compact `Fit screen` (F-005 rename of `Fit`), `Layers · n` (live layer count), `Clear layer`, `Backup`, `Resize`. Undo/Redo moved to the top bar icons. `Backup` exports a custom `.ibis` ZIP through SAF. |
+| Canvas | Displays the document over a transparency checkerboard and border. Touch drawing, picking, filling, panning, and two-finger transforms are handled by `TouchGestureState` (section 3). |
 
 `Menu`, Back from editor/settings, pause, tool changes, undo/redo, clear, resize, and export
 cancel an active stroke as appropriate. The activity retains current tool/color/brush choices
@@ -157,13 +158,21 @@ written on every tick.
 
 ### Gestures and display matrix
 
-- `ACTION_DOWN` records the active pointer and maps the point through the inverse matrix.
-  `Pan`, or a touch outside the document, starts a pan gesture. `Fill` and `Picker` act once;
-  other tools begin a stroke if the native renderer is available and the point is inside.
-- A second pointer finishes any active freehand/shape stroke and starts a two-pointer
-  transform. Two-finger movement pans around the midpoint, changes distance for zoom, and
-  changes angle for rotation. When two pointers remain after a pointer-up, the gesture returns
-  to pan; cancellation discards an active stroke.
+- Touch decisions live in **`ui/TouchGestures.kt`** (F-005): an Android-free
+  `TouchGestureState` machine returning `TouchInstruction` lists that `DrawingView` applies.
+  `ACTION_DOWN` maps the point through the inverse matrix, then starts one of: a pan (`Pan`
+  tool or touch outside the document), a deferred `Fill`/`Picker` action armed for a clean
+  single-finger release, or an in-progress stroke for drawing tools (including Line/
+  Rectangle/Oval). Host unit tests in `TouchGestureStateTest` cover every transition.
+- **Multitouch navigation (F-005 bug fix):** the moment a second pointer lands, an
+  in-progress stroke preview is *discarded — never committed* — and any pending fill/pick is
+  dropped, so two-finger navigation can never leave stray dots, strokes, or floods. Two-finger
+  movement pans around the midpoint, changes distance for zoom, and changes angle for
+  rotation. Three or more pointers keep the transform alive; dropping to one finger continues
+  with single-finger panning driven by the remaining pointer (`SwitchToPan`). `Fill`/`Picker`
+  execute only on a clean single-finger release (second finger or `ACTION_CANCEL` makes them
+  no-ops). Cancellation and tool changes discard in-progress work. Stroke commit happens only
+  on a clean single-finger `ACTION_UP`.
 - Pan changes only the Android view `Matrix`; it does not resize or transform document pixels.
   `fitCanvas` resets the matrix, fits the document into the available view with 24 dp padding,
   and centers it. Size changes refit the canvas.
@@ -480,9 +489,9 @@ Preferences are stored in `ibisrust_settings`. Low-RAM detection is
 `Ui` provides `dp`, `rounded`, `outlined` (fill + stroke, F-004), `text`, `button`,
 `card`, `divider`, `space`, `horizontalSpace`, `sectionTitle`, `caption`, and `badge`
 (live value pill, F-004). Buttons have no all-caps transformation, rounded backgrounds,
-optional `primary`/`danger` styling, and an optional `compact` mode (38 dp height, 13 sp,
-12 dp padding) used by the editor rails, dialogs, and card actions; default buttons keep
-the 44 dp minimum height.
+optional `primary`/`danger` styling, and an optional `compact` mode (36 dp height, 13 sp,
+10 dp padding since F-005; 38/12 before) used by the editor rails, dialogs, and card
+actions; default buttons keep the 44 dp minimum height.
 
 The manifest declares the single exported launcher activity, RTL support, backup enabled,
 and `configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize"`; it uses
@@ -498,8 +507,8 @@ sections above; this index is the map for future edits.
 
 | Path | Contents / important API |
 |---|---|
-| `.github/workflows/build.yml` | Push/PR/manual Android CI; JDK 17, SDK 34, NDK/CMake, tests/APK/artifact upload. |
-| `.gitignore` | Gradle/Android/build, host-test, and OS artifact exclusions. |
+| `.github/workflows/build.yml` | Push/PR/manual Android CI; JDK 17, SDK 34, NDK/CMake, tests/debug APK/artifact upload; conditional release-signing steps (materialize keystore from secrets → `assembleRelease` → `apksigner verify --print-certs` against baseline → upload `ibisrust-noir-release-apk`) that are skipped when secrets are absent. |
+| `.gitignore` | Gradle/Android/build, host-test, and OS artifact exclusions; since F-005 also `signing/keystore.properties`, `signing/*.keystore`, `signing/*.jks`. |
 | `build.gradle.kts` | AGP 8.2.2 and Kotlin 1.9.22 plugin declarations. |
 | `settings.gradle.kts` | Plugin/dependency repositories and `:app` inclusion. |
 | `gradle.properties` | JVM heap, AndroidX/Jetifier disabled, nontransitive R, Kotlin style, NDK version. |
@@ -510,10 +519,10 @@ sections above; this index is the map for future edits.
 | `.agents/skills/vibecoding-quality-engine/README.md` | Skill usage/install documentation. |
 | `.agents/skills/vibecoding-quality-engine/project-continuity.md` | Primary continuity Skill (read first). |
 | `.agents/skills/vibecoding-quality-engine/complete-project-knowledge.md` | This exhaustive reference. |
-| `app/build.gradle.kts` | SDK/ABI/native build/version/dependencies; JUnit test dependency only. |
+| `app/build.gradle.kts` | SDK/ABI/native build/version/dependencies; JUnit test dependency only; F-005 persistent release signing — loads `signing/keystore.properties` when present (all four keys required) and wires `signingConfigs.release` into the `release` build type, otherwise the release build stays unsigned. |
 | `app/proguard-rules.pro` | JNI native-method keep rule. |
 | `app/src/main/AndroidManifest.xml` | Application/activity/theme/launcher declaration. |
-| `app/src/main/java/com/ibisrust/noir/MainActivity.kt` | Lifecycle and screen methods; brand header/menu actions/project cards (tap-to-open); editor top bar, options panel (swatch+hex+filled, three badge slider rows), tool rail, action rail (`Fit` first, `Layers · n`); save/autosave/settings card sections; SAF results; bitmap/toast helpers. |
+| `app/src/main/java/com/ibisrust/noir/MainActivity.kt` | Lifecycle and screen methods; brand header/menu actions/project cards (tap-to-open); editor top bar (Menu, Undo/Redo icon buttons since F-005, renameable title, Save, PNG), options panel (swatch+hex, contextual Shape selector + Filled, three badge slider rows, tool-hint caption), tool rail (Brush/Pencil/Eraser/Fill/Picker/Shape group/Pan), action rail (`Fit screen` first, `Layers · n`); `selectTool`/`updateToolButtons`/`toolHintText`/`iconButton`; save/autosave/settings card sections; SAF results; bitmap/toast helpers. |
 | `app/src/main/java/com/ibisrust/noir/data/CanvasRenderer.kt` | `render`, `renderInto`, `thumbnail`, `clearCache`; native/framework fallback and thread-local cache. |
 | `app/src/main/java/com/ibisrust/noir/data/NativeBridge.kt` | `isLoaded`; external `clear`, `drawMaskSegment`, `drawMaskShape`, `compositeStroke`, `fill`, `composite`, `pixel`. |
 | `app/src/main/java/com/ibisrust/noir/data/PaletteStore.kt` | `colors`, `recentColors`, `add`, `remove`, `recordRecent`, `clearRecent`; 24/32 limits and preference encoding. |
@@ -526,7 +535,8 @@ sections above; this index is the map for future edits.
 | `app/src/main/java/com/ibisrust/noir/ui/ColorPickerDialog.kt` | Picker tabs, previews, HSB/RGB/palette panels, opacity slider + live badge, single-row `ChannelControl`, synchronization, active-tab validation, palette rendering. |
 | `app/src/main/java/com/ibisrust/noir/ui/ColorPickerModel.kt` | HSV/ARGB model, previous color, exact RGB/HEX/alpha and hue-preservation methods. |
 | `app/src/main/java/com/ibisrust/noir/ui/ColorPickerViews.kt` | `Checkerboard`, `ColorWheelView`, `SaturationValueView`, `ColorSwatchView`, `OpacitySliderView` and their setters/callbacks/touch handling. |
-| `app/src/main/java/com/ibisrust/noir/ui/DrawingView.kt` | `Tool`, `StrokeSession`, `Gesture`; public setters/operations, touch/draw/fill/picker/transform/render/dispose internals. |
+| `app/src/main/java/com/ibisrust/noir/ui/DrawingView.kt` | `Tool`, `StrokeSession`; public setters/operations, touch (delegating to `TouchGestureState` via `applyInstructions`), draw/fill/picker/transform/render/dispose internals; `cancelStroke` resets gesture state, private `discardActiveStroke` drops only the preview. |
+| `app/src/main/java/com/ibisrust/noir/ui/TouchGestures.kt` | F-005 Android-free touch state machine: `TouchMode`, `TouchGesture`, `TouchPending`, sealed `TouchInstruction`, `TouchGestureState.down/pointerDown/pointerUp/up/cancel/reset`. |
 | `app/src/main/java/com/ibisrust/noir/ui/LayersDialog.kt` | `show`, `rebuild`, `changed`, `layerRow`; top-first layer list, selected-row outline, `Up`/`Down` = `moveLayer(±1)`. |
 | `app/src/main/java/com/ibisrust/noir/ui/Ui.kt` | Dark palette (plus `BORDER`) and all widget/layout helpers (`rounded`, `outlined`, `badge`, `button(compact)`, `card`, `divider`, …). |
 | `app/src/main/cpp/CMakeLists.txt` | Builds shared `ibisrust` from `raster.cpp` and `ibisrust_jni.cpp`; C++11, warnings/O2, log/jnigraphics/android links. |
@@ -534,6 +544,7 @@ sections above; this index is the map for future edits.
 | `app/src/main/cpp/raster.cpp` | Color conversion, premultiplied blending/erasing, segment/shape masks, long-segment optimization, flood fill, composition, pixel access. |
 | `app/src/main/cpp/ibisrust_jni.cpp` | `BitmapLock` and JNI implementations for every `NativeBridge` external method; 32-layer bound and resource cleanup. |
 | `app/src/main/res/drawable/ic_launcher_foreground.xml` | Vector launcher foreground. |
+| `app/src/main/res/drawable/ic_undo.xml`, `ic_redo.xml` | F-005 24 dp undo/redo arrow vectors (`#F1F1F1`) for the top-bar icon buttons. |
 | `app/src/main/res/mipmap-anydpi/ic_launcher.xml` | Legacy/vector launcher icon. |
 | `app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml` | Adaptive launcher icon. |
 | `app/src/main/res/values/colors.xml` | System background and accent resources. |
@@ -542,6 +553,8 @@ sections above; this index is the map for future edits.
 | `app/src/test/java/com/ibisrust/noir/model/UndoRedoStackTest.kt` | Three history tests: undo/redo/branch discard, trimming, empty stack. |
 | `app/src/test/java/com/ibisrust/noir/ui/ColorMathTest.kt` | Four tests: primary conversions, rounding tolerance, strict HEX, hue/channel clamping. |
 | `app/src/test/java/com/ibisrust/noir/ui/ColorPickerModelTest.kt` | Six tests: synchronized HSB, achromatic hue, HEX/alpha, exact channels, invalid values. |
+| `app/src/test/java/com/ibisrust/noir/ui/TouchGestureStateTest.kt` | F-005: sixteen gesture-combination tests — two-finger navigation never commits a stroke, fill/picker deferral and interruption, three-finger transforms, outside-canvas pan, cancel/reset/stale-stroke paths, shape-tool parity. |
+| `signing/README.md` | F-005 release-signing contract: keystore/credentials layout, baseline certificate SHA-256, backup/reuse procedure, CI secret names, manual verification commands. (`release.keystore` and `keystore.properties` are gitignored.) |
 | `tools/README.md` | Host verifier usage and its non-substitute for Android/device testing. |
 | `tools/requirements-dev.txt` | Optional `tree-sitter` and `tree-sitter-kotlin` parser dependencies. |
 | `tools/test_raster.cpp` | Host C++ tests for layout, mask accumulation, stroke/eraser, alpha masks, long segments/equivalence, fill, composition/clipping. |
@@ -559,6 +572,14 @@ sections above; this index is the map for future edits.
 - Gradle properties: `-Xmx2g`, UTF-8, AndroidX and Jetifier disabled, nontransitive R classes,
   official Kotlin style. Wrapper distribution is Gradle 8.2.
 - Runtime dependencies: Android framework only. Test dependency: `junit:junit:4.13.2`.
+- **Release signing (F-005):** one persistent keystore at `signing/release.keystore`
+  (alias `ibisrust-release`, RSA 2048, validity 10 000 days, baseline certificate SHA-256
+  `C6:53:F9:…:E8:66` — full value and procedure in `signing/README.md`) with credentials in
+  `signing/keystore.properties`; both files are gitignored and never regenerated by builds.
+  The Gradle script only configures the `release` signing config when the properties file
+  contains all four keys. CI materializes the same two files from the repository secrets
+  `RELEASE_KEYSTORE_BASE64`, `RELEASE_KEYSTORE_PASSWORD`, `RELEASE_KEY_ALIAS`,
+  `RELEASE_KEY_PASSWORD`.
 
 ### CI
 
@@ -573,6 +594,16 @@ sections above; this index is the map for future edits.
 
 It uploads `app/build/outputs/apk/debug/*.apk` as `ibisrust-noir-debug-apk`, fails if no file
 is found, and retains artifacts for 14 days.
+
+When the release-signing secrets exist (presence mirrored into the job env var
+`HAS_RELEASE_SIGNING`, because the `secrets` context is not usable in a job-level `if`),
+four extra steps run: materialize `signing/release.keystore` + `signing/keystore.properties`
+from the secrets (values only ever in process env), `./gradlew assembleRelease`,
+`apksigner verify --print-certs` asserting the APK signer digest equals both the keystore
+digest and the hardcoded baseline from `signing/README.md`, then upload of
+`ibisrust-noir-release-apk` (90 days). Without secrets the steps are skipped and the
+workflow behaves exactly as before — a missing configuration is never reported as
+configured.
 
 ### Host checks and tests
 
@@ -593,7 +624,10 @@ checks. These checks do not replace Gradle, an Android build, or device testing.
 
 **Local Kotlin type-check (available since F-004):** Gradle cannot run in this sandbox, but
 all `app/src/main` sources compile with Kotlin 1.9.22 against an API-34 `android.jar`, and
-the 13 unit tests run on the host against a minimal JUnit stand-in. Required artifacts, all
+the unit tests run on the host against a minimal JUnit stand-in. (F-005 note: because the
+baseline code has no `R` references, host compiles add a throwaway `R` stub outside the
+repository for the two `R.drawable.ic_*` references; Gradle generates the real `R`.)
+Required artifacts, all
 downloadable from allowed hosts: Temurin JRE 17 via the PyPI `jdk4py` wheel, the official
 `kotlinc` distribution via the npm `kotlin-compiler@1.9.22` tarball, and `android.jar` via
 `api.github.com/repos/Sable/android-platforms/contents/android-34/android.jar` with
@@ -601,13 +635,16 @@ downloadable from allowed hosts: Temurin JRE 17 via the PyPI `jdk4py` wheel, the
 [project-continuity.md](project-continuity.md#local-kotlin-type-check-procedure-no-android-sdk-required).
 Report this as type-check/host evidence only.
 
-There are 13 Kotlin test methods in the three test files listed in section 9. The host native
+There are 29 Kotlin test methods in the four test files listed in section 9 (16 of them
+F-005 gesture-combination tests). The host native
 suite covers color layout, non-accumulating masks, stroke opacity/eraser, alpha masks,
 long-diagonal and optimized-segment equivalence, connected/randomized fill, and composition/
 clipping. In the F-004 session the local verifier (project shape, JNI, Kotlin syntax, raster)
 passed, the local type-check passed, and all 13 unit tests passed; CI runs for the branch are
 recorded in the change register. Earlier CI evidence: the color-picker head `87dd32c` runs
 `50446179541`/`50446169479` and the `c0fb185` main push run `50515991286` succeeded.
+F-005 re-ran the same gates (type-check, 29/29 tests, verifier) locally; its CI and
+signing-verification evidence is recorded in the change register when available.
 No local Gradle build, APK inspection, emulator, or device test was available; GitHub artifact
 downloads previously failed with blob-storage `EOF`. Do not claim a locally inspected APK or
 runtime result.
@@ -617,7 +654,9 @@ runtime result.
 | Status / priority | Finding | Evidence and required follow-up |
 |---|---|---|
 | Fixed in source / P1 (device confirm pending) | Layer list order and `Up`/`Down` were reversed relative to visual compositing (B-001). | F-004 lists layers top-first and uses `Up = moveLayer(+1)`, `Down = moveLayer(-1)`; both renderers draw later indices on top (source-confirmed). Confirm the user-visible result on a device; a host regression test is not possible without `android.graphics.Bitmap`. |
+| Fixed in source / P1 (device confirm pending) | Multitouch navigation could leave stray marks: a second finger mid-stroke *committed* the stroke (`finishStroke`), and Fill/Picker executed on touch-down so an interrupted tap still painted (B-002). | F-005 routes all touch decisions through `TouchGestureState`: second finger cancels the stroke preview, fill/pick are deferred to a clean release, three-finger transforms no longer drop to `NONE`. 16 host tests in `TouchGestureStateTest` pass; real-finger combinations still need device testing. |
 | Verification gap / P1 | No on-device or local APK verification; artifact downloads failed. Local type-check and unit tests now run (see section 10). | CI success is build evidence only. Run device smoke tests; retain the download error rather than claiming an APK was inspected. |
+| Configuration pending / P2 | Release signing is fully wired (keystore, gitignored credentials, Gradle config, CI verify+upload steps), but this session's GitHub token cannot write Actions secrets (`403 Resource not accessible` even listing them). | Local `signing/keystore.properties` signing path is complete. The four CI secrets (`RELEASE_KEYSTORE_BASE64`, `RELEASE_KEYSTORE_PASSWORD`, `RELEASE_KEY_ALIAS`, `RELEASE_KEY_PASSWORD`) must be set by a maintainer (repo Settings → Secrets, or a token with secrets write); until then CI skips the release steps and **no signed release has been verified** — do not claim one exists. |
 | Design limitation / P1 | Drawing and flood fill require the native library; only rendering has a framework fallback. | `beginStroke` and `fillAt` check `NativeBridge.isLoaded`. Test supported ABIs and report unsupported-device behavior. |
 | Source-review risk / P2 | Screen/document state is not restored from `savedInstanceState`. | Manifest handles several configuration changes, but process death can lose the current screen/document unless a save/recovery snapshot exists. Test rotation/process death before changing lifecycle code. |
 | Source-review risk / P2 | Asynchronous resize/fill/export paths need stale-result and bitmap-ownership scrutiny. | Resize checks document/version but does not recycle a stale resized result; fill checks document identity/session; exports use captured snapshots. Test rapid navigation/editing and low memory. |
@@ -645,6 +684,8 @@ when the user requests them.
 | F-003 | Implemented | Redesigned native color picker with Android-independent math/model/views, exact ARGB edits, synchronized HSV, strict HEX, Previous/Current, and palettes. | `87dd32c82d5ca726941e2544c5b4e8fc19e9a162`; PR #3 merge `20d5976bdf95f3b6b4cf602b4e42f7cd34e2ccdb`; CI runs passed. |
 | F-004 | Implemented | UI/UX refinement: modernized main menu, project cards (tap-to-open, dividers, compact actions), settings cards, editor bottom dock (options panel with swatch+hex and badge slider rows, scrollable tool rail with accent active pill, scrollable action rail with `Fit` and `Layers · n`), ibisPaint-style color picker (monospace HEX, segmented tabs, 56 dp previews, single-row channel controls, opacity slider + live `alpha · percent%` badge replacing the numeric field, active-tab Apply validation), compact canvas dialogs with checkerboard background row, top-first layers dialog with corrected `Up`/`Down`, `Ui.BORDER`/`outlined`/`badge`/`button(compact)` design helpers. No new dependencies, no added animations, no drawing-engine changes. | Branch `arena/e080bfda-ibisrust-noir` off `c0fb185`, PR #5; changed files: `MainActivity.kt`, `Ui.kt`, `ColorPickerDialog.kt`, `CanvasDialogs.kt`, `LayersDialog.kt`. Local kotlinc 1.9.22 type-check, 13/13 unit tests, and `tools/verify.py` passed; CI push `50521368350` and pull_request `50521405650` green. Device confirmation still pending. |
 | B-001 | Fixed in source (device confirm pending) | Layer list/order and Up/Down semantics corrected by F-004: top-first list, `Up = moveLayer(+1)`, `Down = moveLayer(-1)`. | Source-confirmed render order; no host test possible without `android.graphics.Bitmap`; device reproduction still to be performed. |
+| F-005 | Implemented (signing CI secrets pending) | Drawing-workspace refinement: (1) top bar gains compact Undo/Redo arrow icons (`ic_undo`/`ic_redo`), removed from the action rail; (2) Line/Rectangle/Oval merged into one `Shape` rail group with a contextual options-panel selector (segments + `Filled` toggle, hidden unless a shape tool is active; `Filled` disabled for Line) — drawing behavior, settings, and native IDs unchanged; (3) multitouch root-cause fix (B-002) via the new Android-free `TouchGestureState` state machine; (4) usability: `Fit` → `Fit screen`, tool-hint caption per tool, compact buttons 36/10, contextual control enablement; (5) persistent release signing: one gitignored keystore + `keystore.properties`, conditional Gradle `signingConfigs.release`, CI materialize→`assembleRelease`→`apksigner` baseline verification→artifact upload, `signing/README.md` backup/reuse contract. No new dependencies, no added animations, no drawing-engine changes. | Branch `arena/e080bfda-ibisrust-noir` (base `e800a6f`, the merged F-004 tip); changed files: `MainActivity.kt`, `DrawingView.kt`, `Ui.kt`, new `ui/TouchGestures.kt`, new `TouchGestureStateTest.kt`, new `ic_undo.xml`/`ic_redo.xml`, `app/build.gradle.kts`, `.github/workflows/build.yml`, `.gitignore`, `signing/README.md`. Local kotlinc 1.9.22 type-check, 29/29 unit tests (16 new gesture tests), and `tools/verify.py` passed. CI run IDs to be appended. CI release-signing steps **not yet exercised** — the four Actions secrets could not be created from this session (token 403 on the secrets API); no signed APK has been verified yet. Device confirmation still pending. |
+| B-002 | Fixed in source (device confirm pending) | Multitouch navigation could leave stray marks: a second finger mid-stroke committed the stroke; Fill/Picker ran on touch-down so interrupted taps still acted; 3+ finger transitions could drop the gesture to `NONE`. | F-005: second finger discards the stroke preview (`CancelStroke`, never `CommitStroke`), fill/pick deferred to a clean single-finger release, `pointerUp` keeps transforms with ≥3 fingers and switches to pan at 2. Verified by 16 host tests in `TouchGestureStateTest`; real-finger combinations remain a device test. |
 | V-001 | Open verification task | Complete Android build and device/runtime validation, including persistence and import/export. | Local APK/device unavailable; artifact download EOF recorded; local type-check now available (section 10). |
 | DOC-001 | Open documentation gap | Root README is absent. | Merged tree inspection; no replacement created for this task. |
 | PLAN-001 | None recorded | Planned application features. | No explicit roadmap/TODO found; future requests must be added explicitly. |
@@ -676,3 +717,4 @@ register and update both Skills in the same change. Do not silently delete the o
 |---|---|
 | `20d5976` | Initial exhaustive reference created from the complete source inventory, commit/PR history, CI results, and host verifier. Future changes must append/update the register above and the continuity snapshot. |
 | `c0fb185` + F-004 | Reference re-anchored to the squashed `c0fb185` main; F-004 UI/UX refinement documented across screens, dialogs, color picker, layer ordering, `Ui` helpers, verification procedure, and the register. Local type-check/unit-test/verifier evidence recorded; CI and device results to be appended when available. |
+| F-005 | Editor-screen and gesture sections rewritten for the unified `Shape` tool, top-bar Undo/Redo icons, tool hint, `Fit screen`, and the `TouchGestureState` architecture; `Ui` compact sizing note updated; new files indexed (`TouchGestures.kt`, `TouchGestureStateTest.kt`, `ic_undo`/`ic_redo`, `signing/README.md`); build/CI sections document the persistent signing pipeline and conditional release verification; test count 13 → 29; register rows F-005/B-002 added; limitations gain the pending-secrets row. CI and device evidence to be appended when available. |

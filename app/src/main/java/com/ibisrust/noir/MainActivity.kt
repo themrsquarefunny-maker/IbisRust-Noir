@@ -84,12 +84,18 @@ class MainActivity : Activity() {
     private var editorTitle: TextView? = null
     private var colorSwatch: ColorSwatchView? = null
     private var colorHex: TextView? = null
-    private var shapeButton: Button? = null
-    private var undoButton: Button? = null
-    private var redoButton: Button? = null
+    private var filledButton: Button? = null
+    private var undoButton: ImageView? = null
+    private var redoButton: ImageView? = null
     private var layersButton: Button? = null
+    private var shapeRailButton: Button? = null
+    private var shapeRow: LinearLayout? = null
+    private var toolHint: TextView? = null
+    private val shapeSegments = HashMap<Tool, Button>()
     private val toolButtons = HashMap<Tool, Button>()
+    private val shapeTools = setOf(Tool.LINE, Tool.RECTANGLE, Tool.OVAL)
     private var currentTool = Tool.BRUSH
+    private var lastShapeTool: Tool = Tool.LINE
     private var selectedColor = Color.WHITE
     private var brushSize = 12f
     private var brushOpacity = 1f
@@ -153,9 +159,13 @@ class MainActivity : Activity() {
         editorTitle = null
         colorSwatch = null
         colorHex = null
-        shapeButton = null
+        filledButton = null
         undoButton = null
         redoButton = null
+        shapeRailButton = null
+        shapeRow = null
+        toolHint = null
+        shapeSegments.clear()
         toolButtons.clear()
         root.removeAllViews()
         clearMainThumbnails()
@@ -448,6 +458,15 @@ class MainActivity : Activity() {
             setBackgroundColor(Ui.SURFACE)
         }
         topBar.addView(Ui.button(this, "Menu", compact = true) { showMainMenu() })
+        topBar.addView(Ui.horizontalSpace(this, 6))
+        val undoIcon = iconButton("Undo", R.drawable.ic_undo) { drawingView?.undo() }
+        val redoIcon = iconButton("Redo", R.drawable.ic_redo) { drawingView?.redo() }
+        undoButton = undoIcon
+        redoButton = redoIcon
+        topBar.addView(undoIcon)
+        topBar.addView(Ui.horizontalSpace(this, 4))
+        topBar.addView(redoIcon)
+        topBar.addView(Ui.horizontalSpace(this, 8))
         val title = Ui.text(this, loaded.name, 17f, Ui.TEXT, true)
         title.maxLines = 1
         title.ellipsize = android.text.TextUtils.TruncateAt.END
@@ -534,6 +553,26 @@ class MainActivity : Activity() {
         colorHex = hexLabel
         colorTarget.addView(hexLabel)
         colorRow.addView(colorTarget)
+        options.addView(colorRow)
+        options.addView(Ui.space(this, 6))
+
+        // Unified Shape selector: Line / Rectangle / Oval plus the fill toggle.
+        // The row is only visible while one of the three shape tools is active.
+        val shapeRowLayout = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+        }
+        fun shapeSegment(tool: Tool, label: String): Button {
+            val segment = Ui.button(this, label, compact = true) { selectTool(tool) }
+            shapeSegments[tool] = segment
+            return segment
+        }
+        shapeRowLayout.addView(shapeSegment(Tool.LINE, "Line"))
+        shapeRowLayout.addView(Ui.horizontalSpace(this, 6))
+        shapeRowLayout.addView(shapeSegment(Tool.RECTANGLE, "Rectangle"))
+        shapeRowLayout.addView(Ui.horizontalSpace(this, 6))
+        shapeRowLayout.addView(shapeSegment(Tool.OVAL, "Oval"))
+        shapeRowLayout.addView(Ui.horizontalSpace(this, 10))
         val filled = Ui.button(this, "Filled: off", compact = true) {
             val drawing = drawingView
             if (drawing != null) {
@@ -541,9 +580,10 @@ class MainActivity : Activity() {
                 updateEditorControls()
             }
         }
-        shapeButton = filled
-        colorRow.addView(filled)
-        options.addView(colorRow)
+        filledButton = filled
+        shapeRowLayout.addView(filled)
+        shapeRow = shapeRowLayout
+        options.addView(shapeRowLayout)
         options.addView(Ui.space(this, 6))
 
         // One full-width row per parameter: label, slider, live value badge.
@@ -559,6 +599,10 @@ class MainActivity : Activity() {
             smoothing = value / 100f
             drawingView?.setSmoothing(smoothing)
         }.container)
+        val hint = Ui.text(this, toolHintText(currentTool), 12f, Ui.MUTED)
+        hint.setPadding(0, Ui.dp(this, 6), 0, 0)
+        toolHint = hint
+        options.addView(hint)
         updateColorControls()
         return options
     }
@@ -581,10 +625,19 @@ class MainActivity : Activity() {
             setPadding(Ui.dp(this@MainActivity, 8), Ui.dp(this@MainActivity, 6),
                 Ui.dp(this@MainActivity, 8), Ui.dp(this@MainActivity, 6))
         }
-        for (tool in Tool.values()) {
-            val button = Ui.button(this, tool.label, compact = true) { selectTool(tool) }
-            toolButtons[tool] = button
-            tools.addView(button)
+        // Compact rail: brushes, fill, picker, the unified Shape group, and Pan.
+        // Undo/Redo live as icons in the top bar, so frequent tools sit here.
+        val rail = listOf(Tool.BRUSH, Tool.PENCIL, Tool.ERASER, Tool.FILL, Tool.PICKER, null, Tool.PAN)
+        for (entry in rail) {
+            if (entry == null) {
+                val shapeBtn = Ui.button(this, "Shape", compact = true) { selectTool(lastShapeTool) }
+                shapeRailButton = shapeBtn
+                tools.addView(shapeBtn)
+            } else {
+                val button = Ui.button(this, entry.label, compact = true) { selectTool(entry) }
+                toolButtons[entry] = button
+                tools.addView(button)
+            }
             tools.addView(Ui.horizontalSpace(this, 6))
         }
         scroll.addView(tools)
@@ -601,15 +654,7 @@ class MainActivity : Activity() {
             setPadding(Ui.dp(this@MainActivity, 8), Ui.dp(this@MainActivity, 6),
                 Ui.dp(this@MainActivity, 8), Ui.dp(this@MainActivity, 6))
         }
-        actions.addView(Ui.button(this, "Fit", compact = true) { drawingView?.fitCanvas() })
-        actions.addView(Ui.horizontalSpace(this, 6))
-        val undo = Ui.button(this, "Undo", compact = true) { drawingView?.undo() }
-        val redo = Ui.button(this, "Redo", compact = true) { drawingView?.redo() }
-        undoButton = undo
-        redoButton = redo
-        actions.addView(undo)
-        actions.addView(Ui.horizontalSpace(this, 6))
-        actions.addView(redo)
+        actions.addView(Ui.button(this, "Fit screen", compact = true) { drawingView?.fitCanvas() })
         actions.addView(Ui.horizontalSpace(this, 6))
         val layers = Ui.button(this, "Layers", compact = true) {
             val current = document
@@ -641,6 +686,7 @@ class MainActivity : Activity() {
 
     private fun selectTool(tool: Tool) {
         currentTool = tool
+        if (tool in shapeTools) lastShapeTool = tool
         drawingView?.setTool(tool)
         updateToolButtons()
     }
@@ -652,7 +698,68 @@ class MainActivity : Activity() {
             button.setTextColor(if (selected) Color.WHITE else Ui.MUTED)
             button.typeface = if (selected) android.graphics.Typeface.DEFAULT_BOLD else android.graphics.Typeface.DEFAULT
         }
+        // The Shape group highlights whenever any of its three tools is active.
+        shapeRailButton?.let { shapeBtn ->
+            val selected = currentTool in shapeTools
+            shapeBtn.background = Ui.rounded(if (selected) Ui.ACCENT_DARK else Color.TRANSPARENT, 14f, this)
+            shapeBtn.setTextColor(if (selected) Color.WHITE else Ui.MUTED)
+            shapeBtn.typeface = if (selected) android.graphics.Typeface.DEFAULT_BOLD else android.graphics.Typeface.DEFAULT
+        }
+        for ((tool, segment) in shapeSegments) {
+            val selected = tool == currentTool
+            val inGroup = currentTool in shapeTools
+            segment.background = Ui.rounded(
+                when {
+                    selected -> Ui.ACCENT_DARK
+                    inGroup -> Ui.SURFACE_ALT
+                    else -> Color.TRANSPARENT
+                },
+                10f,
+                this
+            )
+            segment.setTextColor(
+                when {
+                    selected -> Color.WHITE
+                    inGroup -> Ui.TEXT
+                    else -> Ui.MUTED
+                }
+            )
+            segment.typeface = if (selected) android.graphics.Typeface.DEFAULT_BOLD else android.graphics.Typeface.DEFAULT
+        }
+        // Filled only affects closed shapes (Rectangle/Oval).
+        filledButton?.let { filled ->
+            val applies = currentTool == Tool.RECTANGLE || currentTool == Tool.OVAL
+            filled.isEnabled = applies
+            filled.alpha = if (applies) 1f else 0.45f
+        }
+        // Contextual selector + hint: only relevant while a Shape tool is active.
+        shapeRow?.visibility = if (currentTool in shapeTools) View.VISIBLE else View.GONE
+        toolHint?.text = toolHintText(currentTool)
     }
+
+    private fun toolHintText(tool: Tool): String = when (tool) {
+        Tool.BRUSH -> "Brush: soft strokes. One finger draws; two fingers pan and zoom."
+        Tool.PENCIL -> "Pencil: hard strokes. One finger draws; two fingers pan and zoom."
+        Tool.ERASER -> "Eraser: remove pixels. One finger erases; two fingers pan and zoom."
+        Tool.FILL -> "Fill: tap an area to flood it. A second finger cancels the gesture."
+        Tool.PICKER -> "Picker: sample a color from the canvas. A second finger cancels the tap."
+        Tool.PAN -> "Pan: drag to move the canvas. Two fingers always pan and zoom."
+        Tool.LINE, Tool.RECTANGLE, Tool.OVAL ->
+            "Shape: draw with one finger, lift to commit. Two fingers navigate."
+    }
+
+    /** Compact icon button used in the editor top bar (Undo/Redo). */
+    private fun iconButton(description: String, iconRes: Int, onClick: () -> Unit): ImageView =
+        ImageView(this).apply {
+            setImageResource(iconRes)
+            contentDescription = description
+            background = Ui.rounded(Ui.SURFACE_ALT, 10f, this@MainActivity)
+            minimumWidth = 0
+            minimumHeight = 0
+            val pad = Ui.dp(this@MainActivity, 9)
+            setPadding(pad, pad, pad, pad)
+            setOnClickListener { onClick() }
+        }
 
     private fun updateEditorControls() {
         editorTitle?.text = document?.name
@@ -672,7 +779,7 @@ class MainActivity : Activity() {
             val formatted = formatColorHex(selectedColor)
             if (label.text?.toString() != formatted) label.text = formatted
         }
-        shapeButton?.text = "Filled: ${if (drawingView?.shapeFilled == true) "on" else "off"}"
+        filledButton?.text = "Filled: ${if (drawingView?.shapeFilled == true) "on" else "off"}"
     }
 
     private fun formatColorHex(color: Int): String = String.format(Locale.US, "#%08X", color)

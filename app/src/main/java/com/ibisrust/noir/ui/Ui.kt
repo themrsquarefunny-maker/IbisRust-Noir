@@ -92,8 +92,8 @@ object Ui {
             context
         )
         minWidth = 0
-        minHeight = dp(context, if (compact) 38f else 44f)
-        setPadding(dp(context, if (compact) 12f else 14f), 0, dp(context, if (compact) 12f else 14f), 0)
+        minHeight = dp(context, if (compact) 36f else 44f)
+        setPadding(dp(context, if (compact) 10f else 14f), 0, dp(context, if (compact) 10f else 14f), 0)
         elevation = 0f
         setOnClickListener { onClick() }
     }
