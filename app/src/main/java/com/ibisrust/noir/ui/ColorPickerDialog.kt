@@ -16,6 +16,7 @@ import android.widget.GridLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
+import android.widget.TextView
 import android.widget.Toast
 import com.ibisrust.noir.data.PaletteStore
 
@@ -64,7 +65,7 @@ class ColorPickerDialog(
     private lateinit var recentPaletteGrid: GridLayout
     private lateinit var removeCustomButton: Button
     private lateinit var clearRecentButton: Button
-    private lateinit var opacityNumbers: ChannelControl
+    private lateinit var opacityValue: TextView
     private lateinit var opacitySlider: OpacitySliderView
 
     fun show() {
@@ -158,7 +159,7 @@ class ColorPickerDialog(
     private fun previewBlock(label: String, current: Boolean): LinearLayout {
         val color = if (current) model.color else model.previousColor
         val swatch = ColorSwatchView(context)
-        swatch.layoutParams = LinearLayout.LayoutParams(dp(52), dp(52))
+        swatch.layoutParams = LinearLayout.LayoutParams(dp(56), dp(56))
         swatch.setColor(color)
         swatch.contentDescription = "$label color ${hex(color)}"
         if (current) currentPreview = swatch else previousPreview = swatch
@@ -244,7 +245,7 @@ class ColorPickerDialog(
         customPaletteGrid = paletteGrid()
         container.addView(customPaletteGrid)
         val actions = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-        val addButton = Ui.button(context, "Add current", primary = true) {
+        val addButton = Ui.button(context, "Add current", primary = true, compact = true) {
             if (!paletteStore.add(model.color)) {
                 Toast.makeText(context, "Color is already saved or the palette is full", Toast.LENGTH_SHORT).show()
             }
@@ -254,7 +255,7 @@ class ColorPickerDialog(
             rightMargin = dp(4)
         }
         actions.addView(addButton)
-        removeCustomButton = Ui.button(context, "Remove") {
+        removeCustomButton = Ui.button(context, "Remove", compact = true) {
             if (!paletteStore.remove(model.color)) {
                 Toast.makeText(context, "Select a custom color first", Toast.LENGTH_SHORT).show()
             }
@@ -271,12 +272,13 @@ class ColorPickerDialog(
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        recentHeader.addView(Ui.text(context, "Recent colors", 16, Ui.TEXT, true))
-        clearRecentButton = Ui.button(context, "Clear") {
+        val recentTitle = Ui.text(context, "Recent colors", 16, Ui.TEXT, true)
+        recentTitle.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        recentHeader.addView(recentTitle)
+        clearRecentButton = Ui.button(context, "Clear", compact = true) {
             paletteStore.clearRecent()
             renderPalettes()
         }
-        recentHeader.addView(Ui.horizontalSpace(context, 8))
         recentHeader.addView(clearRecentButton)
         container.addView(recentHeader)
         recentPaletteGrid = paletteGrid()
@@ -286,20 +288,29 @@ class ColorPickerDialog(
 
     private fun buildOpacityControls(): LinearLayout {
         val container = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        opacityNumbers = ChannelControl(
-            "Opacity", 255, model.alpha,
-            onValueChanged = { value, source, preserve -> changeOpacity(value, source, preserve) },
-            labelWidthDp = 60, showSlider = false
-        )
-        container.addView(opacityNumbers.container)
-        container.addView(Ui.caption(context, "Opacity with transparency checkerboard"))
+        val header = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val title = Ui.text(context, "Opacity", 14f, Ui.TEXT, true)
+        title.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        header.addView(title)
+        opacityValue = Ui.badge(context, opacityLabel(model.alpha))
+        header.addView(opacityValue)
+        container.addView(header)
+        container.addView(Ui.space(context, 6))
         opacitySlider = OpacitySliderView(context)
         opacitySlider.layoutParams = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, dp(48)
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(44)
         )
         opacitySlider.onOpacityChanged = { value -> changeOpacity(value, opacitySlider, false) }
         container.addView(opacitySlider)
         return container
+    }
+
+    private fun opacityLabel(alpha: Int): String {
+        val percent = Math.round(alpha * 100f / 255f)
+        return "$alpha · $percent%"
     }
 
     private fun paletteGrid(): GridLayout = GridLayout(context).apply {
@@ -408,7 +419,8 @@ class ColorPickerDialog(
                 val control = hsvControls[index]
                 control.setValue(hsvValue(index), preserveSource && source === control)
             }
-            opacityNumbers.setValue(model.alpha, preserveSource && source === opacityNumbers)
+            val opacityText = opacityLabel(model.alpha)
+            if (opacityValue.text?.toString() != opacityText) opacityValue.text = opacityText
             opacitySlider.setValues(model.color, model.alpha)
             if (describedAlpha != model.alpha) {
                 opacitySlider.contentDescription = "Opacity ${model.alpha} of 255"
@@ -422,7 +434,13 @@ class ColorPickerDialog(
 
     private fun applyInputs(): Boolean {
         var valid = true
-        for (control in rgbControls + hsvControls + opacityNumbers) {
+        // Only the visible tab can block Apply; hidden editors are normalized afterwards.
+        val activeControls = when (activeTab) {
+            PickerTab.HSB -> hsvControls
+            PickerTab.RGB -> rgbControls
+            PickerTab.PALETTE -> emptyList()
+        }
+        for (control in activeControls) {
             if (control.validate() == null) valid = false
         }
         val parsed = ColorMath.parseHex(hexInput.text.toString())
@@ -496,6 +514,8 @@ class ColorPickerDialog(
         setSingleLine(true)
         setTextColor(Ui.TEXT)
         setHintTextColor(Ui.MUTED)
+        typeface = android.graphics.Typeface.MONOSPACE
+        letterSpacing = 0.08f
         background = Ui.rounded(Ui.SURFACE_ALT, 10, context)
         setPadding(dp(12), dp(10), dp(12), dp(10))
         textSize = 15f
@@ -511,13 +531,12 @@ class ColorPickerDialog(
         return hexCacheValue
     }
 
-    /** A native slider with an editable number and working +/- buttons. */
+    /** One compact row: label, -/value/+ stepper, and a slider, all bound to the model. */
     private inner class ChannelControl(
         label: String,
         private val maximum: Int,
         initialValue: Int,
         labelWidthDp: Int = 28,
-        showSlider: Boolean = true,
         private val onValueChanged: (Int, ChannelControl, Boolean) -> Unit
     ) {
         val container = LinearLayout(context).apply {
@@ -526,7 +545,7 @@ class ColorPickerDialog(
         }
         private var internalUpdate = false
         private var currentValue = initialValue.coerceIn(0, maximum)
-        private val seek: SeekBar? = if (showSlider) SeekBar(context).apply {
+        private val seek: SeekBar = SeekBar(context).apply {
             max = maximum
             setProgressTintList(ColorStateList.valueOf(Ui.ACCENT))
             setThumbTintList(ColorStateList.valueOf(Ui.ACCENT))
@@ -539,7 +558,7 @@ class ColorPickerDialog(
                 override fun onStartTrackingTouch(seekBar: SeekBar?) {}
                 override fun onStopTrackingTouch(seekBar: SeekBar?) {}
             })
-        } else null
+        }
         private val valueInput: EditText = EditText(context).apply {
             inputType = InputType.TYPE_CLASS_NUMBER
             setSingleLine(true)
@@ -576,6 +595,7 @@ class ColorPickerDialog(
             val row = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(4), 0, dp(2))
             }
             val labelView = Ui.text(context, label, 14, Ui.TEXT, true)
             labelView.layoutParams = LinearLayout.LayoutParams(
@@ -583,19 +603,17 @@ class ColorPickerDialog(
             )
             row.addView(labelView)
             row.addView(compactButton("−", "Decrease $label") { changeBy(-1) })
-            valueInput.layoutParams = LinearLayout.LayoutParams(dp(56), dp(40)).apply {
+            valueInput.layoutParams = LinearLayout.LayoutParams(dp(50), dp(36)).apply {
                 leftMargin = dp(4)
                 rightMargin = dp(4)
             }
             row.addView(valueInput)
             row.addView(compactButton("+", "Increase $label") { changeBy(1) })
+            seek.layoutParams = LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
+            ).apply { leftMargin = dp(8) }
+            row.addView(seek)
             container.addView(row)
-            if (showSlider) {
-                seek?.layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-                )
-                seek?.let { container.addView(it) }
-            }
             setValue(initialValue)
         }
 
@@ -604,7 +622,7 @@ class ColorPickerDialog(
             currentValue = clamped
             internalUpdate = true
             try {
-                seek?.let { if (it.progress != clamped) it.progress = clamped }
+                if (seek.progress != clamped) seek.progress = clamped
                 val text = clamped.toString()
                 val preserve = preserveEditor && valueInput.hasFocus() && !force
                 if (!preserve && valueInput.text.toString() != text) valueInput.setText(text)
@@ -631,12 +649,13 @@ class ColorPickerDialog(
         }
 
         private fun compactButton(label: String, description: String, action: () -> Unit): Button =
-            Ui.button(context, label, onClick = action).apply {
+            Ui.button(context, label, compact = true, onClick = action).apply {
                 contentDescription = description
-                layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
-                minHeight = dp(40)
+                layoutParams = LinearLayout.LayoutParams(dp(36), dp(36))
+                minHeight = dp(36)
+                minWidth = dp(36)
                 setPadding(0, 0, 0, 0)
-                textSize = 18f
+                textSize = 16f
             }
     }
 

@@ -11,7 +11,11 @@ import android.widget.Toast
 import com.ibisrust.noir.model.EditorDocument
 import com.ibisrust.noir.model.Layer
 
-/** Layer manager backed by the document's undoable operations. */
+/**
+ * Layer manager backed by the document's undoable operations.
+ * The list shows the topmost layer first, matching how the canvas composites
+ * (later layer indices draw on top of earlier ones).
+ */
 class LayersDialog(
     private val context: Context,
     private val document: EditorDocument,
@@ -37,18 +41,20 @@ class LayersDialog(
         if (!::container.isInitialized) return
         rebuilding = true
         container.removeAllViews()
-        document.state.layers.forEachIndexed { index, layer ->
-            container.addView(layerRow(index, layer))
-            if (index < document.state.layers.lastIndex) container.addView(Ui.divider(context))
+        container.addView(Ui.caption(context, "Listed from the top layer to the bottom layer"))
+        container.addView(Ui.space(context, 8))
+        for (index in document.state.layers.indices.reversed()) {
+            container.addView(layerRow(index, document.state.layers[index]))
+            if (index > 0) container.addView(Ui.divider(context))
         }
         container.addView(Ui.space(context, 12))
         val actions = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-        actions.addView(Ui.button(context, "Add", primary = true) {
+        actions.addView(Ui.button(context, "Add", primary = true, compact = true) {
             if (!document.addLayer()) Toast.makeText(context, "Could not add layer", Toast.LENGTH_SHORT).show()
             changed()
         })
         actions.addView(Ui.horizontalSpace(context, 8))
-        actions.addView(Ui.button(context, "Duplicate") {
+        actions.addView(Ui.button(context, "Duplicate", compact = true) {
             if (!document.duplicateLayer()) Toast.makeText(context, "Could not duplicate layer", Toast.LENGTH_SHORT).show()
             changed()
         })
@@ -74,15 +80,26 @@ class LayersDialog(
         val row = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(Ui.dp(context, 10), Ui.dp(context, 10), Ui.dp(context, 10), Ui.dp(context, 10))
-            background = Ui.rounded(if (selected) Ui.ACCENT_DARK else Ui.SURFACE_ALT, 12f, context)
+            background = if (selected) {
+                Ui.outlined(Ui.SURFACE, Ui.ACCENT, 2f, 12f, context)
+            } else {
+                Ui.rounded(Ui.SURFACE, 12f, context)
+            }
         }
         val titleRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = android.view.Gravity.CENTER_VERTICAL
         }
-        val title = Ui.text(context, layer.name, 16f, Ui.TEXT, true)
+        val title = Ui.text(context, layer.name, 15f, Ui.TEXT, true)
+        title.maxLines = 1
+        title.ellipsize = android.text.TextUtils.TruncateAt.END
         title.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         titleRow.addView(title)
+        if (selected) {
+            val tag = Ui.text(context, "Selected", 11f, Ui.ACCENT, true)
+            tag.setPadding(0, 0, Ui.dp(context, 8), 0)
+            titleRow.addView(tag)
+        }
         val visibility = Switch(context).apply {
             isChecked = layer.visible
             setOnCheckedChangeListener { _, checked ->
@@ -94,8 +111,9 @@ class LayersDialog(
         }
         titleRow.addView(visibility)
         row.addView(titleRow)
-        row.addView(Ui.caption(context, "Opacity ${layer.opacity} / 255"))
-        val opacityLabel = row.getChildAt(row.childCount - 1) as TextView
+        row.addView(Ui.space(context, 6))
+        val opacityLabel = Ui.text(context, "Opacity ${layer.opacity} / 255", 13f, Ui.MUTED)
+        row.addView(opacityLabel)
         val seek = SeekBar(context).apply {
             max = 255
             progress = layer.opacity
@@ -114,19 +132,27 @@ class LayersDialog(
             })
         }
         row.addView(seek)
+        row.addView(Ui.space(context, 8))
         val tools = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-        tools.addView(Ui.button(context, "Select") {
+        tools.addView(Ui.button(context, "Select", compact = true) {
             document.selectLayer(index)
             changed()
         })
         tools.addView(Ui.horizontalSpace(context, 6))
-        val up = Ui.button(context, "Up") { document.moveLayer(-1, index); changed() }
-        up.isEnabled = index > 0
+        // Up moves the layer towards the top of the canvas (a higher layer index).
+        val up = Ui.button(context, "Up", compact = true) {
+            document.moveLayer(1, index)
+            changed()
+        }
+        up.isEnabled = index < document.state.layers.lastIndex
         up.alpha = if (up.isEnabled) 1f else 0.45f
         tools.addView(up)
         tools.addView(Ui.horizontalSpace(context, 6))
-        val down = Ui.button(context, "Down") { document.moveLayer(1, index); changed() }
-        down.isEnabled = index < document.state.layers.lastIndex
+        val down = Ui.button(context, "Down", compact = true) {
+            document.moveLayer(-1, index)
+            changed()
+        }
+        down.isEnabled = index > 0
         down.alpha = if (down.isEnabled) 1f else 0.45f
         tools.addView(down)
         row.addView(tools)

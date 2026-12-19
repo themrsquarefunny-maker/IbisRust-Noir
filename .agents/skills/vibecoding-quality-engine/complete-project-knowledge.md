@@ -13,12 +13,14 @@ Before modifying anything, read both Skills and inspect the actual source/state.
 file can also be used independently for feature-level questions after the continuity
 snapshot has established which revision is current.
 
-The reference describes the source at the `20d5976` baseline documented in the continuity
-file. “Implemented” means present in source; it does not imply on-device verification.
+The reference describes the current source on `main` (`c0fb185`, the squashed re-upload)
+plus the F-004 UI/UX refinement delivered from branch `arena/e080bfda-ibisrust-noir`.
+“Implemented” means present in source; it does not imply on-device verification.
 Update this file and the continuity file together whenever a feature, architecture,
 procedure, configuration, or development state changes. The general quality-engine
-Skill remains at `agents/  skills/  vibecoding-quality-engine /SKILL.md` (literal spaces);
-this reference does not replace or duplicate it.
+Skill remains at `.agents/skills/vibecoding-quality-engine/SKILL.md` (with its README in
+the same folder); the historical literal-space `agents/  skills/  …` path was deleted in
+the re-upload. This reference does not replace or duplicate that Skill.
 
 ## 1. Product, architecture, and invariants
 
@@ -73,37 +75,35 @@ of always round-tripping through floating-point HSV.
 
 ### Main screen (`Screen.MAIN`)
 
-The scrollable main menu displays `IBISRUST` and `NOIR  /  NATIVE DRAWING STUDIO`, followed by:
+The scrollable main menu opens with a brand lockup — `IBISRUST` (32 sp bold), a 44×4 dp
+accent rule, and the letter-spaced `NOIR  ·  NATIVE DRAWING STUDIO` tagline (11 sp cyan) —
+followed by:
 
 | Control | Behavior |
 |---|---|
-| `New canvas` | Opens `CanvasDialogs.newCanvas`; creates a document on the background executor and opens the editor. |
-| `Open project` | Opens `ACTION_OPEN_DOCUMENT` for a project archive. This is **archive import**, not the local-project card `Open` action. |
-| `Settings & customization` | Opens `Screen.SETTINGS`. |
-| `Recover canvas` | Appears only when `recovery/current/project.json` exists; loads the recovery snapshot into the editor. |
-| Recent project cards | Up to 20 projects, sorted by descending `updatedAt`; each shows a 72 dp thumbnail, name, dimensions, localized date/time, `Open`, and `Delete`. |
+| `New canvas` | Full-width primary button; opens `CanvasDialogs.newCanvas`, creates a document on the background executor and opens the editor. |
+| `Open project` | Left half of a two-button row with `Settings`; opens `ACTION_OPEN_DOCUMENT` for a project archive. This is **archive import**, not the local-project card `Open` action. |
+| `Settings` | Right half of the row; opens `Screen.SETTINGS`. (Renamed from `Settings & customization` in F-004.) |
+| Recovery card | Appears only when `recovery/current/project.json` exists; an accent-outlined card (`Unsaved canvas found`) with a primary `Recover canvas` action that loads the snapshot into the editor. |
+| Recent project cards | Up to 20 projects, sorted by descending `updatedAt`. Each card shows a 64 dp rounded thumbnail (clipped via `clipToOutline`), single-line ellipsized name, `width × height  ·  date` caption, a divider, and right-aligned compact `Open` (primary) and `Delete` (danger) buttons. The whole card body is also clickable and opens the project. |
 | `Delete` / confirmation `Delete` | Deletes the app-private project after confirmation; `Cancel` dismisses. |
-| Loading/empty/error states | Shows `Loading projects…`, `No projects yet. Create a canvas to get started.`, or `Could not read projects: …`. Damaged projects are skipped without hiding valid ones. |
+| Loading/empty/error states | `Loading projects…`; a centered empty block (`No projects yet` + `Create a canvas to get started.`); or `Could not read projects: …`. Damaged projects are skipped without hiding valid ones. |
 
 The main screen reloads on resume and after asynchronous library operations. Thumbnails are
 recycled when the screen is rebuilt.
 
 ### Editor screen (`Screen.EDITOR`)
 
-The editor is a vertical layout with a top bar, canvas, tool-options panel, horizontal tool
-bar, and horizontal edit bar.
+The editor is a vertical layout: a compact top bar, the canvas (weight 1), and a
+bottom-docked control area split into three sections — options panel, tool rail, and
+action rail — so primary controls stay within thumb reach.
 
 | Area | Controls and behavior |
 |---|---|
-| Top bar | `Menu` returns to the main screen and queues a save. The project title is a button-like `TextView`; tapping it opens `Project name` rename dialog. `Save` manually queues a save with a success toast. `PNG` opens export options and then SAF. |
-| Color row | `Color` opens the native color picker; the adjacent text shows the selected color as `#AARRGGBB`. The color button background and contrasting text reflect the selected color. |
-| Shape row | `Filled: off` / `Filled: on` toggles shape filling. It affects rectangle/oval filling; line drawing ignores the flag. |
-| Size | SeekBar labeled `Size`, range 1–200, initial value 12. |
-| Opacity | SeekBar labeled `Opacity`, range 1–100 percent, initial value 100. `DrawingView` clamps its internal value to 0.01–1.0. |
-| Smoothing | SeekBar labeled `Smoothing`, range 0–100, initial value 35. |
-| `Fit` | Resets and fits the view matrix with 24 dp padding and centers the document. |
-| Tool bar | Horizontal buttons `Brush`, `Pencil`, `Eraser`, `Fill`, `Picker`, `Line`, `Rectangle`, `Oval`, and `Pan`; selected tool uses the dark-blue accent. |
-| Edit bar | `Layers`, `Undo`, `Redo`, `Clear layer`, `Backup`, and `Resize`. Undo/redo are enabled only when history is available. `Backup` exports a custom `.ibis` ZIP through SAF. |
+| Top bar | Compact `Menu` (returns to the main screen and queues a save), the project title (tap → `Project name` rename dialog), compact `Save` (queues a save with a success toast), compact `PNG` (export options, then SAF). |
+| Options panel | `SURFACE` block. Row 1: a 40 dp `ColorSwatchView` (checkerboard-backed) plus the live `#AARRGGBB` hex label — the whole target opens the color picker — and a compact `Filled: off/on` shape toggle. Rows 2–4: full-width slider rows `Size` (1–200, suffix ` px`), `Opacity` (1–100, suffix `%`), `Smoothing` (0–100), each `[label 64 dp][SeekBar][live value badge]` with accent-tinted seek bars. |
+| Tool rail | Horizontal scroll bar (`SURFACE_ALT`) with compact buttons for `Brush`, `Pencil`, `Eraser`, `Fill`, `Picker`, `Line`, `Rectangle`, `Oval`, `Pan`. The active tool uses an `ACCENT_DARK` pill, white bold text; inactive tools are transparent with muted text. |
+| Action rail | Horizontal scroll bar (`BACKGROUND`) with compact `Fit`, `Undo`, `Redo`, `Layers · n` (live layer count), `Clear layer`, `Backup`, `Resize`. Undo/redo are enabled only when history is available. `Backup` exports a custom `.ibis` ZIP through SAF. |
 | Canvas | Displays the document over a transparency checkerboard and border. Touch drawing, picking, filling, panning, and two-finger transforms are handled here. |
 
 `Menu`, Back from editor/settings, pause, tool changes, undo/redo, clear, resize, and export
@@ -112,26 +112,32 @@ in memory across documents, but those choices are not stored in `SettingsStore`.
 
 ### Settings screen (`Screen.SETTINGS`)
 
-The settings page says preferences are saved automatically and contains:
+The settings page (24 sp `Settings` heading + `Preferences are saved automatically`)
+groups controls into three card sections, each card containing rows separated by 1 dp
+`Ui.BORDER` dividers:
 
-- `Auto-save` switch: save project snapshots while editing (default on).
-- `Auto-save interval` slider: 15–300 seconds (default 30).
-- `Keep screen on` switch: prevent sleep while drawing (default on; applied only in editor).
-- `Reduce motion` switch: disable the 120 ms screen fade (default off).
-- Performance section: `History entries` slider, 4–64; `History memory (MB)` slider, 8–256.
-- `Back to menu` button.
+- **Saving** — `Auto-save` switch (default on); `Auto-save interval` slider (15–300 s,
+  default 30) with a live value badge.
+- **Display** — `Keep screen on` switch (default on; applied only in editor); `Reduce
+  motion` switch (disables the 120 ms screen fade, default off).
+- **Performance** — caption note plus `History entries` slider (4–64) and `History memory
+  (MB)` slider (8–256), both with live badges; changes apply to the open document too.
+- `Back to menu` primary button closes the page.
+
+Sliders still commit their value on release (`onStopTrackingTouch`), so preferences are not
+written on every tick.
 
 ### Dialogs and system pickers
 
 | Dialog / picker | Controls and result |
 |---|---|
-| `New canvas` | Numeric `Width` and `Height` (defaults 1024), `Background` color button, `Cancel`, `Create`. Background choices include Transparent, White, Black, or `#AARRGGBB`. Invalid dimensions keep the dialog open and show errors. |
-| `Resize canvas` | Current width/height/background, `Cancel`, `Apply`; validates the same dimension and pixel-area limits. |
+| `New canvas` | Numeric `Width` and `Height` in one row separated by `×` (defaults 1024), a `Background` selector row (36 dp checkerboard `ColorSwatchView` + `Background: Transparent/White/Black/#AARRGGBB` label), `Cancel`, `Create`. Picking a background opens the native color picker. Invalid dimensions keep the dialog open and show errors. |
+| `Resize canvas` | Same form with the current width/height/background, `Cancel`, `Apply`; validates the same dimension and pixel-area limits. |
 | `Export PNG` | Caption with project name, checkbox `Transparent PNG (ignore canvas background)` (checked by default), `Cancel`, `Choose file`; then `ACTION_CREATE_DOCUMENT` with `image/png`. |
 | `Project name` | Text input, `Cancel`, `Save`; blank names are rejected. |
 | `Delete project?` | Project name warning, `Cancel`, `Delete`. |
-| `Layers` | Scrollable rows, `Done`, `Add`, `Duplicate`, `Delete selected layer`; each row has `Select`, `Up`, and `Down`. See the ordering issue in section 11. |
-| `Color picker` | Current/Previous previews, HEX input, HSB/RGB/Palette tabs, opacity controls, `Cancel`, `Apply`; detailed in section 6. |
+| `Layers` | Caption `Listed from the top layer to the bottom layer`, then rows in **top-first** order (highest layer index first), `Done`, `Add`, `Duplicate`, `Delete selected layer`. Each row shows the name (accent `Selected` tag + accent outline on the active row), visibility switch, `Opacity n / 255` with a 0–255 seek, and compact `Select`, `Up`, `Down`. `Up` moves the layer up the canvas (`moveLayer(+1)`), `Down` toward the bottom (`moveLayer(-1)`); see section 5. |
+| `Color picker` | Current/Previous previews, HEX input, HSB/RGB/Palette tabs, opacity slider with live value badge, `Cancel`, `Apply`; detailed in section 6. |
 | Project import | `ACTION_OPEN_DOCUMENT`, category `OPENABLE`, type `*/*`, with ZIP/octet-stream MIME extras; request code 4101. |
 | PNG export | `ACTION_CREATE_DOCUMENT`, request code 4102. |
 | Project backup | `ACTION_CREATE_DOCUMENT`, type `application/zip`, suggested name `<project>.ibis`, request code 4103. |
@@ -255,17 +261,25 @@ formats and strides and unlocks pixels on destruction.
 
 ### Layer dialog
 
-`LayersDialog.show` builds rows in `state.layers` order. Each row shows the layer name,
-visibility switch, `Opacity n / 255` label and 0–255 SeekBar, and `Select`, `Up`, `Down`
-buttons. The row itself also selects the layer. `Add`, `Duplicate`, and `Delete selected layer`
-call the corresponding document operations and rebuild the dialog. A failure to delete the
-last layer produces `Keep at least one layer`.
+`LayersDialog.show` first adds the caption `Listed from the top layer to the bottom layer`,
+then builds rows by iterating `state.layers` **in reverse** so the topmost layer (highest
+index, drawn last by both renderers) appears first — matching ibisPaint/Photoshop-style
+layer panels. Each row shows the layer name (single-line, ellipsized), an accent `Selected`
+tag and 2 dp accent outline on the active row, the visibility switch, an
+`Opacity n / 255` label with a 0–255 SeekBar (label updates live; the value commits on
+release), and compact `Select`, `Up`, `Down` buttons. The row itself also selects the layer.
+`Up` calls `moveLayer(1, index)` (towards the top of the canvas / higher index) and is
+enabled while `index < lastIndex`; `Down` calls `moveLayer(-1, index)` and is enabled while
+`index > 0`. `Add`, `Duplicate`, and `Delete selected layer` call the corresponding document
+operations and rebuild the dialog. A failure to delete the last layer produces
+`Keep at least one layer`.
 
-**Ordering caution:** the dialog displays index 0 first, while both renderers draw index 0
-first and later indices on top. `Up` calls `moveLayer(-1)` and `Down` calls `moveLayer(1)`.
-This makes the visible list order and the Up/Down labels appear inconsistent with the rendered
-stack. The host raster test establishes that later layers contribute on top, but the UI
-consequence still needs device confirmation; see section 11.
+**Ordering note (B-001, fixed in source by F-004):** both renderers draw index 0 first and
+later indices on top (verified from `CanvasRenderer.renderWithFramework` and native
+`compositeImages`). The old dialog listed index 0 first with `Up = moveLayer(-1)`, which was
+reversed relative to the rendered stack; the list order and button directions are now
+consistent. Device confirmation is still pending; `EditorDocument` cannot be host-tested
+because it requires `android.graphics.Bitmap`.
 
 ### Undo/redo stack
 
@@ -312,24 +326,33 @@ the value with which the editing session opened. Its API is:
 ### Picker layout and interactions
 
 The dependency-free `ColorPickerDialog` uses a scrollable dark `AlertDialog` with
-`Cancel` and `Apply`. `Current` updates as the model changes; `Previous` remains the opening
-color. The HEX field accepts `#RRGGBB` or `#AARRGGBB` and displays `#AARRGGBB`.
+`Cancel` and `Apply`, laid out top-to-bottom as: preview row (56 dp `Current` and
+`Previous` `ColorSwatchView`s with checkerboard), monospaced letter-spaced HEX input
+(accepts `#RRGGBB` or `#AARRGGBB`, displays `#AARRGGBB`), equal-width `HSB`/`RGB`/`Palette`
+segment tabs (active tab filled `ACCENT_DARK`), the active tab's content, and the always
+visible opacity section. `Current` updates as the model changes; `Previous` remains the
+opening color.
 
 | Tab / panel | Controls |
 |---|---|
-| `HSB` | `ColorWheelView` hue ring; `SaturationValueView` rotated diamond (horizontal saturation, vertical value); H (0–360), S (0–100), and B (0–100) sliders with numeric fields and −/+ buttons. |
-| `RGB` | R/G/B sliders (0–255), numeric fields, and −/+ buttons. |
-| `Palette` | Custom palette grid, `Add current`, `Remove`, `Recent colors`, `Clear`, and recent-color grid. Tap a swatch to select it. |
-| Always visible | Opacity numeric field (0–255, −/+) and a separate transparency-aware `OpacitySliderView`; the numeric channel control itself has no SeekBar. |
+| `HSB` | `ColorWheelView` hue ring and `SaturationValueView` rotated diamond (horizontal saturation, vertical value) side by side (190 dp tall), then H (0–360), S (0–100), B (0–100) `ChannelControl`s. |
+| `RGB` | R/G/B `ChannelControl`s (0–255). |
+| `Palette` | Custom palette grid, compact `Add current` (primary) / `Remove`, `Recent colors` header with right-aligned compact `Clear`, and the recent-color grid. Tap a swatch to select it. |
+| Always visible | Opacity section: `Opacity` title with a live value badge (`alpha · percent%`) and the transparency-aware `OpacitySliderView` (checkerboard track, 44 dp). The former numeric opacity field was removed in F-004 per the spec (slider is the single opacity input). |
 
+Each `ChannelControl` is now **one row**: label, `−` stepper, numeric editor (50×36 dp),
+`+` stepper, and the SeekBar sharing the row — three rows instead of six lines per tab.
 `ChannelControl` synchronizes its SeekBar, numeric editor, and buttons through the model.
 The originating focused editor may retain its text while other controls normalize; an
 `updating` guard prevents recursive callbacks. Valid HEX input is applied as it is typed;
 invalid HEX is never applied, and focus loss/Apply can report it (Apply always rejects it).
-Apply validates **all** RGB, HSB, and opacity controls, including controls on hidden tabs,
-and validates HEX before recording the recent color and invoking the selection callback.
-Cancel does not invoke the color-selection callback or record a recent color; palette
-Add/Remove/Clear operations write preferences immediately and are not rolled back by Cancel.
+Apply validates HEX plus **only the active tab's** channel controls (HSB controls on the
+HSB tab, RGB controls on the RGB tab, none on Palette) before recording the recent color
+and invoking the selection callback; hidden editors are normalized by the subsequent
+`syncControls`, so invalid text on a hidden tab can no longer block Apply (F-004 changed
+this from validating every control). Cancel does not invoke the color-selection callback
+or record a recent color; palette Add/Remove/Clear operations write preferences immediately
+and are not rolled back by Cancel.
 
 Custom views are:
 
@@ -446,16 +469,20 @@ Preferences are stored in `ibisrust_settings`. Low-RAM detection is
 | `CANVAS_BACKGROUND` | `#18191B` | Area around the canvas. |
 | `SURFACE` | `#303134` | Cards and editor panels. |
 | `SURFACE_ALT` | `#3E3F42` | Buttons, inputs, rows. |
+| `BORDER` | `#404144` | Subtle dividers and outlines (added in F-004). |
 | `TEXT` | `#F1F1F1` | Primary text. |
-| `MUTED` | `#B0B0B0` | Captions. |
-| `ACCENT` | `#2196F3` | Accent/sliders/selection. |
-| `ACCENT_DARK` | `#1976D2` | Selected/primary buttons. |
+| `MUTED` | `#B0B0B0` | Captions, slider labels, inactive tools. |
+| `ACCENT` | `#2196F3` | Accent/sliders/selection/outlines. |
+| `ACCENT_DARK` | `#1976D2` | Selected/primary buttons, active tool pill. |
 | `CYAN` | `#4FC3F7` | Subtitle/icon accent. |
 | `DANGER` | `#FF5252` | Destructive actions. |
 
-`Ui` provides `dp`, `rounded`, `text`, `button`, `card`, `divider`, `space`,
-`horizontalSpace`, `sectionTitle`, and `caption`. Buttons have no all-caps transformation,
-44 dp minimum height, rounded backgrounds, and optional primary/danger styling.
+`Ui` provides `dp`, `rounded`, `outlined` (fill + stroke, F-004), `text`, `button`,
+`card`, `divider`, `space`, `horizontalSpace`, `sectionTitle`, `caption`, and `badge`
+(live value pill, F-004). Buttons have no all-caps transformation, rounded backgrounds,
+optional `primary`/`danger` styling, and an optional `compact` mode (38 dp height, 13 sp,
+12 dp padding) used by the editor rails, dialogs, and card actions; default buttons keep
+the 44 dp minimum height.
 
 The manifest declares the single exported launcher activity, RTL support, backup enabled,
 and `configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize"`; it uses
@@ -479,12 +506,14 @@ sections above; this index is the map for future edits.
 | `gradlew`, `gradlew.bat` | Gradle wrapper launchers. |
 | `gradle/wrapper/gradle-wrapper.jar` | Wrapper binary. |
 | `gradle/wrapper/gradle-wrapper.properties` | Gradle 8.2 distribution and wrapper paths. |
-| `agents/  skills/  vibecoding-quality-engine /SKILL.md` | Existing general quality-engine Skill; preserve literal spaces. |
-| `agents/  skills/  vibecoding-quality-engine /README.md` | Existing Skill usage/install documentation; preserve literal spaces. |
+| `.agents/skills/vibecoding-quality-engine/SKILL.md` | General quality-engine Skill (the literal-space `agents/  skills/  …` copies were deleted in `c0fb185`; preserve these `.agents/skills/` files). |
+| `.agents/skills/vibecoding-quality-engine/README.md` | Skill usage/install documentation. |
+| `.agents/skills/vibecoding-quality-engine/project-continuity.md` | Primary continuity Skill (read first). |
+| `.agents/skills/vibecoding-quality-engine/complete-project-knowledge.md` | This exhaustive reference. |
 | `app/build.gradle.kts` | SDK/ABI/native build/version/dependencies; JUnit test dependency only. |
 | `app/proguard-rules.pro` | JNI native-method keep rule. |
 | `app/src/main/AndroidManifest.xml` | Application/activity/theme/launcher declaration. |
-| `app/src/main/java/com/ibisrust/noir/MainActivity.kt` | Lifecycle and screen methods; project card/delete/open/recover/create; editor/tool/edit bars; save/autosave/settings; SAF results; bitmap/toast helpers. |
+| `app/src/main/java/com/ibisrust/noir/MainActivity.kt` | Lifecycle and screen methods; brand header/menu actions/project cards (tap-to-open); editor top bar, options panel (swatch+hex+filled, three badge slider rows), tool rail, action rail (`Fit` first, `Layers · n`); save/autosave/settings card sections; SAF results; bitmap/toast helpers. |
 | `app/src/main/java/com/ibisrust/noir/data/CanvasRenderer.kt` | `render`, `renderInto`, `thumbnail`, `clearCache`; native/framework fallback and thread-local cache. |
 | `app/src/main/java/com/ibisrust/noir/data/NativeBridge.kt` | `isLoaded`; external `clear`, `drawMaskSegment`, `drawMaskShape`, `compositeStroke`, `fill`, `composite`, `pixel`. |
 | `app/src/main/java/com/ibisrust/noir/data/PaletteStore.kt` | `colors`, `recentColors`, `add`, `remove`, `recordRecent`, `clearRecent`; 24/32 limits and preference encoding. |
@@ -492,14 +521,14 @@ sections above; this index is the map for future edits.
 | `app/src/main/java/com/ibisrust/noir/data/SettingsStore.kt` | Six persisted properties and low-RAM defaults described above. |
 | `app/src/main/java/com/ibisrust/noir/model/Document.kt` | `Layer`, `EditorState`, `EditorDocument`; all document/layer/resize/history operations and constants. |
 | `app/src/main/java/com/ibisrust/noir/model/UndoRedoStack.kt` | Generic `Entry`, `Move`, `Node`; push/undo/redo/trim/allEntries/clear and redo discard. |
-| `app/src/main/java/com/ibisrust/noir/ui/CanvasDialogs.kt` | `newCanvas`, `resize`, `exportPng`, `rename`; form/input/background validation helpers. |
+| `app/src/main/java/com/ibisrust/noir/ui/CanvasDialogs.kt` | `newCanvas`, `resize`, `exportPng`, `rename`; `Width × Height` row form, checkerboard `BackgroundRow` selector, input/validation helpers. |
 | `app/src/main/java/com/ibisrust/noir/ui/ColorMath.kt` | `Hsv` and all conversion/clamping/HEX functions. |
-| `app/src/main/java/com/ibisrust/noir/ui/ColorPickerDialog.kt` | Picker tabs, previews, HSB/RGB/palette/opacity panels, `ChannelControl`, synchronization, validation, palette rendering. |
+| `app/src/main/java/com/ibisrust/noir/ui/ColorPickerDialog.kt` | Picker tabs, previews, HSB/RGB/palette panels, opacity slider + live badge, single-row `ChannelControl`, synchronization, active-tab validation, palette rendering. |
 | `app/src/main/java/com/ibisrust/noir/ui/ColorPickerModel.kt` | HSV/ARGB model, previous color, exact RGB/HEX/alpha and hue-preservation methods. |
 | `app/src/main/java/com/ibisrust/noir/ui/ColorPickerViews.kt` | `Checkerboard`, `ColorWheelView`, `SaturationValueView`, `ColorSwatchView`, `OpacitySliderView` and their setters/callbacks/touch handling. |
 | `app/src/main/java/com/ibisrust/noir/ui/DrawingView.kt` | `Tool`, `StrokeSession`, `Gesture`; public setters/operations, touch/draw/fill/picker/transform/render/dispose internals. |
-| `app/src/main/java/com/ibisrust/noir/ui/LayersDialog.kt` | `show`, `rebuild`, `changed`, `layerRow`; layer row/actions and ordering behavior. |
-| `app/src/main/java/com/ibisrust/noir/ui/Ui.kt` | Dark palette and all widget/layout helper functions. |
+| `app/src/main/java/com/ibisrust/noir/ui/LayersDialog.kt` | `show`, `rebuild`, `changed`, `layerRow`; top-first layer list, selected-row outline, `Up`/`Down` = `moveLayer(±1)`. |
+| `app/src/main/java/com/ibisrust/noir/ui/Ui.kt` | Dark palette (plus `BORDER`) and all widget/layout helpers (`rounded`, `outlined`, `badge`, `button(compact)`, `card`, `divider`, …). |
 | `app/src/main/cpp/CMakeLists.txt` | Builds shared `ibisrust` from `raster.cpp` and `ibisrust_jni.cpp`; C++11, warnings/O2, log/jnigraphics/android links. |
 | `app/src/main/cpp/raster.h` | `Image`, `AlphaImage`, `Rect`, native tool IDs, validation/clipping, color/blend/clear/mask/stroke/fill/composite/pixel declarations. |
 | `app/src/main/cpp/raster.cpp` | Color conversion, premultiplied blending/erasing, segment/shape masks, long-segment optimization, flood fill, composition, pixel access. |
@@ -562,25 +591,37 @@ Otherwise Kotlin syntax is reported as `SKIP`. With a host C++ compiler it compi
 `tools/test_raster.cpp` with `raster.cpp` using C++11, optimization, warnings, and pedantic
 checks. These checks do not replace Gradle, an Android build, or device testing.
 
+**Local Kotlin type-check (available since F-004):** Gradle cannot run in this sandbox, but
+all `app/src/main` sources compile with Kotlin 1.9.22 against an API-34 `android.jar`, and
+the 13 unit tests run on the host against a minimal JUnit stand-in. Required artifacts, all
+downloadable from allowed hosts: Temurin JRE 17 via the PyPI `jdk4py` wheel, the official
+`kotlinc` distribution via the npm `kotlin-compiler@1.9.22` tarball, and `android.jar` via
+`api.github.com/repos/Sable/android-platforms/contents/android-34/android.jar` with
+`Accept: application/vnd.github.raw`. Exact commands are in
+[project-continuity.md](project-continuity.md#local-kotlin-type-check-procedure-no-android-sdk-required).
+Report this as type-check/host evidence only.
+
 There are 13 Kotlin test methods in the three test files listed in section 9. The host native
 suite covers color layout, non-accumulating masks, stroke opacity/eraser, alpha masks,
 long-diagonal and optimized-segment equivalence, connected/randomized fill, and composition/
-clipping. At color-picker head `87dd32c`, CI runs `50446179541` and `50446169479` passed.
-In the documentation audit, the local verifier passed raster and project-shape/JNI checks;
-Kotlin syntax was skipped. No local Gradle build, APK, emulator, or device test was available.
-GitHub listed APK artifacts for the successful CI runs, but artifact downloads failed with
-blob-storage `EOF`; do not claim a locally inspected APK or runtime result.
+clipping. In the F-004 session the local verifier (project shape, JNI, Kotlin syntax, raster)
+passed, the local type-check passed, and all 13 unit tests passed; CI runs for the branch are
+recorded in the change register. Earlier CI evidence: the color-picker head `87dd32c` runs
+`50446179541`/`50446169479` and the `c0fb185` main push run `50515991286` succeeded.
+No local Gradle build, APK inspection, emulator, or device test was available; GitHub artifact
+downloads previously failed with blob-storage `EOF`. Do not claim a locally inspected APK or
+runtime result.
 
 ## 11. Limitations, known issues, and open work
 
 | Status / priority | Finding | Evidence and required follow-up |
 |---|---|---|
-| Source-confirmed inconsistency / P1 | Layer list order and `Up`/`Down` appear reversed relative to visual compositing. | Renderer loops draw later indices on top; dialog lists index 0 first and uses -1 for Up/+1 for Down. Confirm the user-visible result on a device, then fix direction/labels together and add a regression test. |
-| Verification gap / P1 | No on-device or local APK verification; artifact downloads failed. | CI success is build evidence only. Run Gradle tests/APK and device smoke tests; retain the download error rather than claiming an APK was inspected. |
+| Fixed in source / P1 (device confirm pending) | Layer list order and `Up`/`Down` were reversed relative to visual compositing (B-001). | F-004 lists layers top-first and uses `Up = moveLayer(+1)`, `Down = moveLayer(-1)`; both renderers draw later indices on top (source-confirmed). Confirm the user-visible result on a device; a host regression test is not possible without `android.graphics.Bitmap`. |
+| Verification gap / P1 | No on-device or local APK verification; artifact downloads failed. Local type-check and unit tests now run (see section 10). | CI success is build evidence only. Run device smoke tests; retain the download error rather than claiming an APK was inspected. |
 | Design limitation / P1 | Drawing and flood fill require the native library; only rendering has a framework fallback. | `beginStroke` and `fillAt` check `NativeBridge.isLoaded`. Test supported ABIs and report unsupported-device behavior. |
 | Source-review risk / P2 | Screen/document state is not restored from `savedInstanceState`. | Manifest handles several configuration changes, but process death can lose the current screen/document unless a save/recovery snapshot exists. Test rotation/process death before changing lifecycle code. |
 | Source-review risk / P2 | Asynchronous resize/fill/export paths need stale-result and bitmap-ownership scrutiny. | Resize checks document/version but does not recycle a stale resized result; fill checks document identity/session; exports use captured snapshots. Test rapid navigation/editing and low memory. |
-| Source-review risk / P2 | Hidden color-picker controls participate in Apply validation. | Invalid text on a hidden tab can block Apply. Test and, if confirmed undesirable, validate only visible/relevant inputs or normalize them deliberately. |
+| Fixed in source / P2 (device confirm pending) | Hidden color-picker controls used to participate in Apply validation. | F-004 validates HEX plus only the active tab's controls; hidden editors are normalized by `syncControls`. Residual focus/input edge cases still deserve device testing. |
 | Unverified runtime / P2 | Palette persistence, exact picker interaction, save/recovery, import/export, gestures, and history UI lack device coverage. | Add device/emulator smoke tests and round-trip checks; do not mark these complete from host model tests alone. |
 | Documentation gap / P3 | No root `README.md` in the merged tree. | Historical commits relocated the Skill docs; usage is in the existing Skill README and `tools/README.md`. Do not create an unrequested replacement in this task. |
 | Minor source observation / P3 | The default palette declares `#2196F3` twice. | `distinct()` prevents a duplicate displayed swatch; clean up only if desired, with a palette regression check. |
@@ -599,11 +640,12 @@ when the user requests them.
 | ID | Status | Feature / decision | Source / verification |
 |---|---|---|---|
 | F-001 | Implemented | Initial native Android app, raster editor, layers/history, persistence, and CI. | `b993ed7000a5baa06aa558178614aea208d542c5`; PR #1 merge `245db1ac7f76b33c3c09110d49e7925a1eed0863`; CI build evidence, not device proof. |
-| D-001 | Completed documentation move | Relocated general Skill and README into the literal space-containing `agents/` path. | `36793283929abbad1bb408f6aec6d8b0d63f1d4d`, `cd89159b5ede79cbf334f53ee83e05245eabcdb2`; preserve paths. |
+| D-001 | Completed documentation move (superseded path) | Relocated general Skill and README into the literal space-containing `agents/` path; the live copies are now `.agents/skills/vibecoding-quality-engine/` after the `c0fb185` re-upload. | `36793283929abbad1bb408f6aec6d8b0d63f1d4d`, `cd89159b5ede79cbf334f53ee83e05245eabcdb2`; preserve the `.agents/skills/` location. |
 | F-002 | Implemented | Applied Classic Dark charcoal/blue/cyan visual direction. | `a050c6cf5c6dfeda5d89ae5453101508622b80fc`; PR #2 merge `bfdf9b7866072e67916f1f1adb0fe6f47ec435fc`. |
 | F-003 | Implemented | Redesigned native color picker with Android-independent math/model/views, exact ARGB edits, synchronized HSV, strict HEX, Previous/Current, and palettes. | `87dd32c82d5ca726941e2544c5b4e8fc19e9a162`; PR #3 merge `20d5976bdf95f3b6b4cf602b4e42f7cd34e2ccdb`; CI runs passed. |
-| B-001 | Open suspected UI bug | Layer list/order and Up/Down semantics need confirmation and correction. | Source/host composition evidence above; device reproduction not yet performed. |
-| V-001 | Open verification task | Complete Android build and device/runtime validation, including persistence and import/export. | Local APK/device unavailable; artifact download EOF recorded. |
+| F-004 | Implemented | UI/UX refinement: modernized main menu, project cards (tap-to-open, dividers, compact actions), settings cards, editor bottom dock (options panel with swatch+hex and badge slider rows, scrollable tool rail with accent active pill, scrollable action rail with `Fit` and `Layers · n`), ibisPaint-style color picker (monospace HEX, segmented tabs, 56 dp previews, single-row channel controls, opacity slider + live `alpha · percent%` badge replacing the numeric field, active-tab Apply validation), compact canvas dialogs with checkerboard background row, top-first layers dialog with corrected `Up`/`Down`, `Ui.BORDER`/`outlined`/`badge`/`button(compact)` design helpers. No new dependencies, no added animations, no drawing-engine changes. | Branch `arena/e080bfda-ibisrust-noir` off `c0fb185`; changed files: `MainActivity.kt`, `Ui.kt`, `ColorPickerDialog.kt`, `CanvasDialogs.kt`, `LayersDialog.kt`. Local kotlinc 1.9.22 type-check, 13/13 unit tests, and `tools/verify.py` passed; CI run and device confirmation recorded when available. |
+| B-001 | Fixed in source (device confirm pending) | Layer list/order and Up/Down semantics corrected by F-004: top-first list, `Up = moveLayer(+1)`, `Down = moveLayer(-1)`. | Source-confirmed render order; no host test possible without `android.graphics.Bitmap`; device reproduction still to be performed. |
+| V-001 | Open verification task | Complete Android build and device/runtime validation, including persistence and import/export. | Local APK/device unavailable; artifact download EOF recorded; local type-check now available (section 10). |
 | DOC-001 | Open documentation gap | Root README is absent. | Merged tree inspection; no replacement created for this task. |
 | PLAN-001 | None recorded | Planned application features. | No explicit roadmap/TODO found; future requests must be added explicitly. |
 | AB-001 | None recorded | Abandoned application features. | No explicit abandonment found; documentation moves are not product abandonment. |
@@ -633,3 +675,4 @@ register and update both Skills in the same change. Do not silently delete the o
 | Baseline | Record |
 |---|---|
 | `20d5976` | Initial exhaustive reference created from the complete source inventory, commit/PR history, CI results, and host verifier. Future changes must append/update the register above and the continuity snapshot. |
+| `c0fb185` + F-004 | Reference re-anchored to the squashed `c0fb185` main; F-004 UI/UX refinement documented across screens, dialogs, color picker, layer ordering, `Ui` helpers, verification procedure, and the register. Local type-check/unit-test/verifier evidence recorded; CI and device results to be appended when available. |

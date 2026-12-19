@@ -14,9 +14,11 @@ API, persistence, rendering, and build reference.
 **Before modifying anything, read both new Skills.** After reading them, inspect the
 actual repository and recent changes; do not rely on this snapshot alone. These two
 files are project-specific documentation and do not replace the general quality-engine
-Skill at `agents/  skills/  vibecoding-quality-engine /SKILL.md` (the path contains
-literal spaces, including the space after `vibecoding-quality-engine`). Preserve that
-Skill and its README; do not create a duplicate.
+Skill at `.agents/skills/vibecoding-quality-engine/SKILL.md` (together with its
+`README.md` in the same folder). The historical literal-space path
+`agents/  skills/  vibecoding-quality-engine /` was removed when the repository was
+re-uploaded as commit `c0fb185`; the live copies are the `.agents/skills/` files.
+Preserve those Skill files; do not create a duplicate.
 
 ## 1. Product and architecture
 
@@ -82,24 +84,23 @@ and test commands are in [complete-project-knowledge.md](complete-project-knowle
 
 ## 4. Current state snapshot
 
-| Topic | Observed state at the documentation audit |
+| Topic | Observed state at the documentation audit (2026-12-19, UI/UX refinement session) |
 |---|---|
-| Source snapshot | `origin/main` is `20d5976bdf95f3b6b4cf602b4e42f7cd34e2ccdb`, the merge of PR #3. Before these two documentation files were added, a recursive comparison found the pre-existing working files byte-for-byte identical to that tree. |
-| Local checkout metadata | Local HEAD is the grafted initial commit `82ff17208e2e08b0cbdc7fa8d265a92c8727d6a4`; `git status --short` showed `D README.md` and untracked project files. This is stale/misaligned metadata, not permission to reset or stage everything. Inspect before any Git mutation. |
-| Session branch | `arena/34d65730-ibisrust-noir`; work must remain on this branch. The remote PR associated with the color-picker work is now merged. |
-| Pull requests | PR #1 merged at `245db1ac7f76b33c3c09110d49e7925a1eed0863`; PR #2 at `bfdf9b7866072e67916f1f1adb0fe6f47ec435fc`; PR #3 at `20d5976bdf95f3b6b4cf602b4e42f7cd34e2ccdb`. |
-| CI | PR/push runs `50446179541` and `50446169479` succeeded for color-picker head `87dd32c82d5ca726941e2544c5b4e8fc19e9a162`; unit tests, debug APK assembly, and artifact upload passed there. |
-| Local verification | `python3 tools/verify.py` passed project shape/JNI checks and host C++ raster tests. Kotlin syntax was `SKIP` because the optional parser packages were not installed. |
-| Runtime/APK | No local APK or on-device test exists. GitHub artifact downloads failed with blob-storage `EOF`; a successful CI build is not a device/runtime verification. |
-| Documentation | The merged tree has no root `README.md`. The general Skill documentation remains in the literal space-containing `agents/` path described above. The two `.agents/skills/vibecoding-quality-engine/` files are intentional new documentation, not application code. |
+| Source snapshot | `origin/main` is `c0fb185` ("Add files via upload"), a single squashed commit that contains the full application, the `.agents/skills/vibecoding-quality-engine/` documentation, and the CI workflow. Older commit hashes quoted in earlier records (`20d5976`, `82ff172`, …) belong to pre-upload history that this clone no longer contains; PR records remain on GitHub. |
+| Session branch | `arena/e080bfda-ibisrust-noir`, branched from `c0fb185`. All work for this session stays on this branch. |
+| Pull requests | PRs #1–#4 (app + CI, Classic Dark colors, color picker, Skills documentation) were merged earlier from `arena/34d65730-ibisrust-noir`. The UI/UX refinement of this session is delivered as a new PR from the current branch (number recorded in the change register below once opened). |
+| CI | `.github/workflows/build.yml` runs `./gradlew --no-daemon --stacktrace testDebugUnitTest assembleDebug` on every push/PR in about 2–3 minutes; recent `main` pushes succeeded (e.g. run `50515991286` for `c0fb185`). Branch/PR runs for the current change are recorded in the change register after they complete. |
+| Local verification | `python3 tools/verify.py` passes project shape/JNI checks, host C++ raster tests, and Kotlin syntax (tree-sitter parsers installed from `tools/requirements-dev.txt` into a venv). In addition, this session established a local full type-check: Kotlin 1.9.22 (`kotlin-compiler` npm package), Temurin JRE 17 (PyPI `jdk4py`), and an API-34 `android.jar` (GitHub `Sable/android-platforms`) compile all `app/src/main` sources; the 13 unit tests run on the host against a minimal JUnit stand-in. See section 8 for the exact procedure. |
+| Runtime/APK | No local APK or on-device test exists; device behavior (gestures, dialogs, layer ordering visuals) remains unverified. CI produces the debug APK artifact. |
+| Documentation | The live Skill documentation lives at `.agents/skills/vibecoding-quality-engine/` (SKILL.md, README.md, this file, complete-project-knowledge.md). The literal space-containing `agents/` path was deleted in the `c0fb185` re-upload. There is no root `README.md`. |
 
 ## 5. Work classification
 
 | Classification | Current items |
 |---|---|
-| Implemented / completed in source | Native Android editor; all eight drawing/utility tools plus pan; layers and in-memory history; canvas resize/clear/background; local project save/recovery; PNG and custom ZIP backup export/import; Classic Dark theme; native HSB/RGB/palette color picker; CI workflow. See the technical reference for exact behavior. |
-| Incomplete or unverified | On-device drawing, gestures, layer UI, color-picker interaction, palette persistence, save/recovery, import/export round trips, rotation/process death, low-memory behavior, and native fallback remain unverified locally. No local Gradle build was run in this documentation pass. |
-| Bug or risk | Layer list order and `Up`/`Down` semantics are inconsistent with compositing order (details below). Native-only editing/fill, lifecycle restoration, and asynchronous stale-result cleanup are source-review risks, not reproduced device failures. |
+| Implemented / completed in source | Native Android editor; all eight drawing/utility tools plus pan; layers and in-memory history; canvas resize/clear/background; local project save/recovery; PNG and custom ZIP backup export/import; Classic Dark theme; native HSB/RGB/palette color picker; CI workflow; **UI/UX refinement (F-004)**: modernized main/settings screens and project cards, sectioned editor dock with scrollable tool/action rails and an accent active-tool indicator, ibisPaint-style color-picker layout (HEX, tabs, previews, palettes, single-row channel controls, opacity slider with live value), compact canvas dialogs, and a top-first layer list with corrected `Up`/`Down` semantics (B-001 fixed in source). See the technical reference for exact behavior. |
+| Incomplete or unverified | On-device drawing, gestures, layer UI, color-picker interaction, palette persistence, save/recovery, import/export round trips, rotation/process death, low-memory behavior, and native fallback remain unverified locally. No emulator/device was available; F-004 is type-check-, test-, and verifier-verified, plus CI build evidence once the branch run passes. |
+| Bug or risk | Layer ordering (B-001) is fixed in source (top-first list, `Up` = `moveLayer(+1)`) but needs device confirmation. Native-only editing/fill, lifecycle restoration, and asynchronous stale-result cleanup remain source-review risks, not reproduced device failures. |
 | Planned | No explicit planned-feature roadmap or TODO/FIXME entry was found in the source/history inspected. Do not invent a plan. |
 | Abandoned | No abandoned application feature was recorded. The two Skill-file relocation commits are moves of documentation, not removal of a product feature. |
 
@@ -107,13 +108,13 @@ and test commands are in [complete-project-knowledge.md](complete-project-knowle
 
 | Priority | Issue / task | Evidence and safe next action |
 |---|---|---|
-| P0 | Stale local Git metadata | Reconcile only after inspecting `git status`, refs, and diffs. The source comparison above is useful, but do not blindly reset, clean, or stage the worktree. |
-| P1 | Layer ordering / `Up` / `Down` | `CanvasRenderer` and native `compositeImages` draw index 0 first and later indices on top. `LayersDialog` lists index 0 first, calls `moveLayer(-1)` for `Up`, and `moveLayer(1)` for `Down`. Thus the dialog’s visual order and button semantics appear reversed relative to the rendered stack. Confirm on a device and fix direction/labels together with a regression test; do not claim a device reproduction yet. |
-| P1 | Runtime verification gap | Run the Android Gradle tests/build where tooling is available and perform device smoke tests before declaring features complete. Retain the CI result and the failed artifact-download limitation accurately. |
+| P0 | Stale local Git metadata | Resolved: the checkout is a clean worktree on `arena/e080bfda-ibisrust-noir` above the squashed `c0fb185` main. Still inspect `git status` before any Git mutation. |
+| P1 | Layer ordering / `Up` / `Down` (B-001) | Fixed in source by F-004: the dialog now lists the top layer first and `Up` moves a layer toward the top of the stack (`moveLayer(1)`), `Down` toward the bottom (`moveLayer(-1)`). Both renderers were confirmed from source to draw later indices on top. Confirm the user-visible result on a device; no host test can cover `EditorDocument` because it requires `android.graphics.Bitmap`. |
+| P1 | Runtime verification gap | Local type-check, unit tests, and host verifier now run; CI runs the real Gradle build. Device smoke tests are still required before declaring F-004 visually complete. |
 | P1 | Native editing dependency | Framework rendering has a fallback, but starting a stroke and flood fill require `NativeBridge.isLoaded`. Test ARM/x86 emulator behavior and report unsupported devices honestly. |
 | P2 | Lifecycle and asynchronous work | `MainActivity` does not restore screen/document state from `savedInstanceState`; resize/fill/export work is asynchronous. Inspect stale-result bitmap ownership and recovery behavior if these paths are changed. |
-| P2 | Color-picker edge cases | Apply validates all channel controls, including hidden tabs; test invalid hidden input. Test exact ARGB/HEX/NaN behavior and SharedPreferences persistence on a device. |
-| P3 | Documentation gap | Root `README.md` is absent; usage information is split between the existing Skill README and `tools/README.md`. Do not add an unrequested root README as part of this documentation task. |
+| P2 | Color-picker hidden-tab validation | Reduced by F-004: Apply now validates only the active tab plus the always-visible HEX field, so invalid text on a hidden tab can no longer block Apply; hidden editors are normalized by `syncControls`. Residual input edge cases still deserve device testing. |
+| P3 | Documentation gap | Root README is absent; usage information is split between the Skill README and `tools/README.md`. Do not add an unrequested root README as part of this documentation task. |
 
 The full issue register and proposed verification cases are in
 [complete-project-knowledge.md](complete-project-knowledge.md#11-limitations-known-issues-and-open-work).
@@ -123,9 +124,10 @@ The full issue register and proposed verification cases are in
 | Change | Commit / PR | Decision to preserve |
 |---|---|---|
 | Initial app and APK CI | `b993ed7000a5baa06aa558178614aea208d542c5`; workflow refresh `6a944ee2336a3b6330256d04880570e8b107652a`; PR #1 merge `245db1a` | Native Android/C++ implementation and automated `testDebugUnitTest assembleDebug` build. |
-| Skill documentation relocation | `36793283929abbad1bb408f6aec6d8b0d63f1d4d`, `cd89159b5ede79cbf334f53ee83e05245eabcdb2` | Root `SKILL.md` and `README.md` were moved into the literal space-containing `agents/` directory. Preserve that location and do not confuse it with `.agents/`. |
+| Skill documentation relocation | `36793283929abbad1bb408f6aec6d8b0d63f1d4d`, `cd89159b5ede79cbf334f53ee83e05245eabcdb2`; later re-homed to `.agents/skills/vibecoding-quality-engine/` in the `c0fb185` re-upload | The general Skill plus its README and the two project files stay together in `.agents/skills/vibecoding-quality-engine/`; do not recreate the deleted literal-space path or a duplicate Skill. |
 | Classic Dark visual direction | `a050c6cf5c6dfeda5d89ae5453101508622b80fc`; PR #2 merge `bfdf9b7` | Charcoal surfaces and IbisPaint-inspired blue/cyan accents; avoid unrelated visual rewrites. |
 | Native color-picker redesign | `87dd32c82d5ca726941e2544c5b4e8fc19e9a162`; PR #3 merge `20d5976` | Separate Android-independent color math/model/views; exact ARGB edits, synchronized HSV, strict HEX handling, native tabs, Previous/Current, and custom/recent palettes. |
+| UI/UX refinement (F-004) | Branch `arena/e080bfda-ibisrust-noir` off `c0fb185`; PR recorded in the change register | Keep the Classic Dark identity and all existing behavior while: docking editor controls at the bottom (options panel, scrollable tool rail with accent pill + bold active state, scrollable action rail), using label/seek/live-badge slider rows, validating only the active color tab plus HEX, replacing the numeric opacity input with the checkerboard slider plus value badge, and listing layers top-first with `Up` = `moveLayer(+1)`. No new dependencies, no added animations, no renderer/engine changes. |
 
 ## 8. Safe continuation and maintenance
 
@@ -142,8 +144,33 @@ The full issue register and proposed verification cases are in
 - Before finishing, inspect the final diff and confirm that exactly the requested files
   changed for this task. Report what was and was not verified.
 
+### Local Kotlin type-check procedure (no Android SDK required)
+
+This sandbox cannot run Gradle (no `services.gradle.org`/Maven/Google hosts), but a full
+Kotlin type-check plus the unit tests can be reproduced from allowed hosts only:
+
+1. **JDK/JRE**: `pip`/PyPI wheel `jdk4py==17.0.9.2` (manylinux x86_64) unpacks to a
+   Temurin 17 `java-runtime` at `jdk4py/jdk4py/java-runtime/bin/java`.
+2. **Kotlin 1.9.22**: npm package `kotlin-compiler@1.9.22`
+   (`https://registry.npmjs.org/kotlin-compiler/-/kotlin-compiler-1.9.22.tgz`) contains the
+   official `bin/kotlinc` + `lib/` distribution. Extract and run with the JRE from step 1.
+3. **android.jar**: `curl -H "Accept: application/vnd.github.raw"`
+   `https://api.github.com/repos/Sable/android-platforms/contents/android-34/android.jar`
+   (release-asset downloads are blocked in this sandbox; `api.github.com` and
+   `codeload.github.com` work).
+4. Compile: `kotlinc -classpath android-34.jar -jvm-target 1.8 -d out $(find app/src/main/java -name '*.kt')`.
+5. Unit tests: compile `app/src/test` against `out` plus a minimal `org.junit` stand-in
+   (Test annotation + Assert overloads) and invoke every `@Test` method with a small
+   reflective runner. All 13 tests must pass.
+6. `python3 tools/verify.py` with `tree-sitter==0.27.0` + `tree-sitter-kotlin==1.1.0`
+   (venv) enables the Kotlin syntax check.
+
+These checks do not replace `./gradlew testDebugUnitTest assembleDebug` (CI) or device
+testing; report them as type-check/host evidence only.
+
 ### Maintenance record
 
 | Snapshot | Change | Verification |
 |---|---|---|
 | `20d5976` source baseline | Initial continuity/reference documentation created from source, history, PR, and CI inspection | Host verifier passed available checks; Android/device runtime remains unverified |
+| `c0fb185` + `arena/e080bfda-ibisrust-noir` | F-004 UI/UX refinement: main/settings/cards, editor dock, color picker, canvas dialogs, layer ordering fix; Skills updated | Local kotlinc 1.9.22 type-check, 13/13 unit tests, `tools/verify.py` all passed; CI and device runs pending at time of writing |
