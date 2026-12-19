@@ -1,0 +1,635 @@
+---
+name: ibisrust-complete-project-knowledge
+description: "Exhaustive English technical reference for IbisRust-Noir: every screen, control, tool, model operation, renderer/JNI function, persistence format, dependency, test, limitation, and feature-change record for Arena AI Agent Mode."
+---
+
+# IbisRust-Noir — Complete project knowledge
+
+## Read first and how to use this reference
+
+This is the exhaustive, continuously maintained technical reference for the application.
+**In a new chat, read [Project continuity](project-continuity.md) first, then this file.
+Before modifying anything, read both Skills and inspect the actual source/state.** This
+file can also be used independently for feature-level questions after the continuity
+snapshot has established which revision is current.
+
+The reference describes the source at the `20d5976` baseline documented in the continuity
+file. “Implemented” means present in source; it does not imply on-device verification.
+Update this file and the continuity file together whenever a feature, architecture,
+procedure, configuration, or development state changes. The general quality-engine
+Skill remains at `agents/  skills/  vibecoding-quality-engine /SKILL.md` (literal spaces);
+this reference does not replace or duplicate it.
+
+## 1. Product, architecture, and invariants
+
+IbisRust-Noir (`com.ibisrust.noir`, application label `IbisRust Noir`) is a native Android
+raster drawing studio. It has one launcher `Activity`, programmatic native views, local
+project storage, and a C++ raster library. It is not a WebView application and declares no
+network permission or runtime third-party library.
+
+### Main components
+
+| Component | Role |
+|---|---|
+| `MainActivity` | Owns screen navigation, editor controls, lifecycle, autosave/recovery, background executors, SAF import/export, and bitmap cleanup. |
+| `DrawingView` | Custom `View` for canvas display, tool options, touch gestures, stroke sessions, fill, picking, pan/zoom/rotate, undo/redo, clear, resize, and flatten operations. |
+| `EditorDocument` / `EditorState` / `Layer` | Copy-on-write document state, layer values, selected layer, dirty state, and bounded in-memory history. |
+| `UndoRedoStack<T>` | Android-independent generic history with branch discard and entry/byte budgets. |
+| `CanvasRenderer` | Native or framework layer composition, dirty-area rendering, thumbnails, and thread-local render caches. |
+| `NativeBridge` / C++ | JNI declarations, bitmap locking, mask/stroke/shape/fill/blend/composite/pixel algorithms. |
+| `ProjectStore` | App-private project library, recovery snapshots, custom ZIP import/export, PNG export, and thumbnails. |
+| `SettingsStore` / `PaletteStore` | SharedPreferences for editor settings and color palettes. |
+| `Ui` and dialog/view classes | Dependency-free Material-inspired widgets, editor/canvas/layer dialogs, and color-picker controls. |
+
+### State and threading contracts
+
+- `EditorState` contains `width`, `height`, `backgroundColor` (default transparent), a
+  nonempty `layers` list, and a valid `selectedLayer` index. Every layer bitmap must match
+  the canvas dimensions when committed.
+- `Layer` contains `id: Long`, `name`, an ARGB_8888 `bitmap`, `visible` (default true), and
+  `opacity: Int` (default 255). Layer IDs are allocated from the maximum initial ID plus one.
+- `EditorDocument` has a UUID `projectId`, mutable `name` (default `Untitled`), `dirty`, and
+  history budgets. State is immutable by convention; an edited layer receives a new bitmap.
+  History snapshots share unchanged bitmaps. Explicit recycling is avoided for history or
+  background encoders that may still reference an old snapshot.
+- `MainActivity` uses a single-thread executor for project/import/export/resize work and a
+  main `Handler` for UI callbacks. Disk methods in `ProjectStore` are synchronous and guarded
+  by a lock. `DrawingView` has a separate single-thread fill executor. Commits occur on the
+  UI thread; background work uses snapshots and document/version identity checks.
+- `CanvasRenderer` keeps a `ThreadLocal<RenderCache>` keyed by `EditorState` identity. A
+  stroke reuses its working state while changing only its mask; cache arrays contain visible
+  layers with opacity greater than zero.
+
+### Color representation
+
+Android and the public Kotlin/C++ color API use signed 32-bit ARGB values in `0xAARRGGBB`
+form. Android `RGBA_8888` bitmap storage is premultiplied; on the supported little-endian
+ARM/x86 targets, C++ accesses pixels as `0xAABBGGRR` words. `argbToNative` premultiplies
+RGB and returns zero for alpha zero; `nativeToArgb` unpremultiplies with rounding. The
+color-picker model deliberately retains exact ARGB channels for RGB/HEX/alpha edits instead
+of always round-tripping through floating-point HSV.
+
+## 2. Screens, navigation, panels, and buttons
+
+### Main screen (`Screen.MAIN`)
+
+The scrollable main menu displays `IBISRUST` and `NOIR  /  NATIVE DRAWING STUDIO`, followed by:
+
+| Control | Behavior |
+|---|---|
+| `New canvas` | Opens `CanvasDialogs.newCanvas`; creates a document on the background executor and opens the editor. |
+| `Open project` | Opens `ACTION_OPEN_DOCUMENT` for a project archive. This is **archive import**, not the local-project card `Open` action. |
+| `Settings & customization` | Opens `Screen.SETTINGS`. |
+| `Recover canvas` | Appears only when `recovery/current/project.json` exists; loads the recovery snapshot into the editor. |
+| Recent project cards | Up to 20 projects, sorted by descending `updatedAt`; each shows a 72 dp thumbnail, name, dimensions, localized date/time, `Open`, and `Delete`. |
+| `Delete` / confirmation `Delete` | Deletes the app-private project after confirmation; `Cancel` dismisses. |
+| Loading/empty/error states | Shows `Loading projects…`, `No projects yet. Create a canvas to get started.`, or `Could not read projects: …`. Damaged projects are skipped without hiding valid ones. |
+
+The main screen reloads on resume and after asynchronous library operations. Thumbnails are
+recycled when the screen is rebuilt.
+
+### Editor screen (`Screen.EDITOR`)
+
+The editor is a vertical layout with a top bar, canvas, tool-options panel, horizontal tool
+bar, and horizontal edit bar.
+
+| Area | Controls and behavior |
+|---|---|
+| Top bar | `Menu` returns to the main screen and queues a save. The project title is a button-like `TextView`; tapping it opens `Project name` rename dialog. `Save` manually queues a save with a success toast. `PNG` opens export options and then SAF. |
+| Color row | `Color` opens the native color picker; the adjacent text shows the selected color as `#AARRGGBB`. The color button background and contrasting text reflect the selected color. |
+| Shape row | `Filled: off` / `Filled: on` toggles shape filling. It affects rectangle/oval filling; line drawing ignores the flag. |
+| Size | SeekBar labeled `Size`, range 1–200, initial value 12. |
+| Opacity | SeekBar labeled `Opacity`, range 1–100 percent, initial value 100. `DrawingView` clamps its internal value to 0.01–1.0. |
+| Smoothing | SeekBar labeled `Smoothing`, range 0–100, initial value 35. |
+| `Fit` | Resets and fits the view matrix with 24 dp padding and centers the document. |
+| Tool bar | Horizontal buttons `Brush`, `Pencil`, `Eraser`, `Fill`, `Picker`, `Line`, `Rectangle`, `Oval`, and `Pan`; selected tool uses the dark-blue accent. |
+| Edit bar | `Layers`, `Undo`, `Redo`, `Clear layer`, `Backup`, and `Resize`. Undo/redo are enabled only when history is available. `Backup` exports a custom `.ibis` ZIP through SAF. |
+| Canvas | Displays the document over a transparency checkerboard and border. Touch drawing, picking, filling, panning, and two-finger transforms are handled here. |
+
+`Menu`, Back from editor/settings, pause, tool changes, undo/redo, clear, resize, and export
+cancel an active stroke as appropriate. The activity retains current tool/color/brush choices
+in memory across documents, but those choices are not stored in `SettingsStore`.
+
+### Settings screen (`Screen.SETTINGS`)
+
+The settings page says preferences are saved automatically and contains:
+
+- `Auto-save` switch: save project snapshots while editing (default on).
+- `Auto-save interval` slider: 15–300 seconds (default 30).
+- `Keep screen on` switch: prevent sleep while drawing (default on; applied only in editor).
+- `Reduce motion` switch: disable the 120 ms screen fade (default off).
+- Performance section: `History entries` slider, 4–64; `History memory (MB)` slider, 8–256.
+- `Back to menu` button.
+
+### Dialogs and system pickers
+
+| Dialog / picker | Controls and result |
+|---|---|
+| `New canvas` | Numeric `Width` and `Height` (defaults 1024), `Background` color button, `Cancel`, `Create`. Background choices include Transparent, White, Black, or `#AARRGGBB`. Invalid dimensions keep the dialog open and show errors. |
+| `Resize canvas` | Current width/height/background, `Cancel`, `Apply`; validates the same dimension and pixel-area limits. |
+| `Export PNG` | Caption with project name, checkbox `Transparent PNG (ignore canvas background)` (checked by default), `Cancel`, `Choose file`; then `ACTION_CREATE_DOCUMENT` with `image/png`. |
+| `Project name` | Text input, `Cancel`, `Save`; blank names are rejected. |
+| `Delete project?` | Project name warning, `Cancel`, `Delete`. |
+| `Layers` | Scrollable rows, `Done`, `Add`, `Duplicate`, `Delete selected layer`; each row has `Select`, `Up`, and `Down`. See the ordering issue in section 11. |
+| `Color picker` | Current/Previous previews, HEX input, HSB/RGB/Palette tabs, opacity controls, `Cancel`, `Apply`; detailed in section 6. |
+| Project import | `ACTION_OPEN_DOCUMENT`, category `OPENABLE`, type `*/*`, with ZIP/octet-stream MIME extras; request code 4101. |
+| PNG export | `ACTION_CREATE_DOCUMENT`, request code 4102. |
+| Project backup | `ACTION_CREATE_DOCUMENT`, type `application/zip`, suggested name `<project>.ibis`, request code 4103. |
+
+## 3. Editor controls and canvas interactions
+
+### Tool and option state
+
+| Setting | Default | Range / behavior |
+|---|---|---|
+| Current tool | `Brush` | Changing tools cancels the active stroke and updates button highlighting. |
+| Current color | White (`#FFFFFFFF`) | Color-picker Apply updates it; the Picker tool updates it directly from the flattened canvas. |
+| Brush size | 12 px | 1–200; passed to native mask drawing. |
+| Brush opacity | 1.0 | UI 1–100 percent; internal clamp 0.01–1.0. |
+| Smoothing | 0.35 | 0–1; freehand target is `raw + (target - raw) * (0.5 + (1 - smoothing) * 0.5)`. Thus 0 follows the raw point more closely and 1 applies the strongest implemented smoothing. |
+| Shape filled | false | Used by rectangle and oval shape masks. |
+
+### Gestures and display matrix
+
+- `ACTION_DOWN` records the active pointer and maps the point through the inverse matrix.
+  `Pan`, or a touch outside the document, starts a pan gesture. `Fill` and `Picker` act once;
+  other tools begin a stroke if the native renderer is available and the point is inside.
+- A second pointer finishes any active freehand/shape stroke and starts a two-pointer
+  transform. Two-finger movement pans around the midpoint, changes distance for zoom, and
+  changes angle for rotation. When two pointers remain after a pointer-up, the gesture returns
+  to pan; cancellation discards an active stroke.
+- Pan changes only the Android view `Matrix`; it does not resize or transform document pixels.
+  `fitCanvas` resets the matrix, fits the document into the available view with 24 dp padding,
+  and centers it. Size changes refit the canvas.
+- The display uses a repeating 16×16-pixel checkerboard (`#2A2A2A` / `#202020`), a dark canvas
+  background, filtered/anti-aliased bitmap drawing, and a `#606060` border. Dirty rectangles
+  limit native stroke/composition work.
+- `DrawingView` exposes configuration methods `setTool`, `setColor`, `setBrushSize`,
+  `setBrushOpacity`, `setSmoothing`, and `setShapeFilled`, plus `refreshFromDocument`, `undo`,
+  `redo`, `clearActiveLayer`, `resizeCanvas`, `flatten`, `cancelStroke`, and `dispose`.
+  View overrides handle size, drawing, touch, click, and detachment. Detachment recycles
+  display/checker bitmaps, shuts down the fill executor, clears the render cache, and removes
+  the document callback. Color and brush-option changes affect subsequent operations; they do
+  not recolor existing pixels. `DrawingView.resizeCanvas` is a synchronous convenience API;
+  `MainActivity` uses the background build/commit resize path.
+
+## 4. Tools and raster internals
+
+### Tool inventory
+
+`Tool` is declared in `DrawingView.kt`; native IDs are shared with `raster.h`.
+
+| Tool | Native ID | Behavior |
+|---|---:|---|
+| `Brush` | 0 | Soft round freehand mask; blends the selected ARGB color with mask coverage and brush opacity. |
+| `Pencil` | 1 | Hard-edged freehand mask with 0/255 coverage inside the radius. |
+| `Eraser` | 2 | Soft mask that scales destination alpha down; color is effectively irrelevant. |
+| `Fill` | -1 | Asynchronous exact connected-region flood fill on the selected layer, tolerance 0, committed as `Bucket fill`. |
+| `Picker` | -1 | Samples the flattened composite, including canvas background, and updates the current color; native pixel access is used when loaded, otherwise `Bitmap.getPixel`. |
+| `Line` | 3 | Drag-defined line with a brush-soft round mask; `Filled` has no effect. |
+| `Rectangle` | 4 | Drag-defined rectangle; outline uses brush-soft segments or filled uses hard 255 coverage. |
+| `Oval` | 5 | Drag-defined ellipse; outline is approximated by 96 brush-soft segments or filled uses a hard ellipse mask. |
+| `Pan` | -1 | View-only one-finger translation; drawing tools also pan when the touch starts outside the canvas. |
+
+### Stroke pipeline
+
+1. `beginStroke` requires `NativeBridge.isLoaded`, copies the selected layer to a mutable
+   ARGB_8888 working bitmap, and allocates a full-canvas ALPHA_8 mask. A working `EditorState`
+   replaces only that layer; the original remains the history/base bitmap.
+2. Freehand movement draws distance-to-segment masks. Brush/eraser softness is 1.25; pencil
+   is hard. Mask coverage uses the maximum of overlapping stamps, preventing repeated stamps
+   from darkening a stroke. Long segments use an optimized candidate-strip path with the same
+   coverage calculation as the bounding-box path.
+3. Each dirty area is recomposited from the original layer, mask, color, opacity, and tool;
+   this makes repeated preview composition idempotent rather than accumulating opacity.
+4. `finishStroke` flushes the remaining raw segment, recycles the mask, and commits
+   `before`/`after` with a label such as `Brush stroke`, `Line stroke`, or `Rectangle stroke`.
+   Tool changes, document changes, cancellation, pause, and disposal discard uncommitted work.
+5. Shapes are rebuilt from the drag start/current point. Outline rectangles use four brush
+   segments; outline ovals use 96 segments. Filled rectangles/ellipses use hard coverage;
+   their edges are not the soft brush antialiasing used by freehand tools.
+
+### Fill, picking, and composition
+
+- Fill copies the selected layer, runs `NativeBridge.fill` off the UI thread with tolerance
+  0, then commits the copy on the main thread if the document has not changed. It does not
+  fill the flattened composite or the canvas background. Native flood fill compares
+  premultiplied native channels and uses a span stack for four-connected regions.
+- Picker renders a temporary flattened bitmap and recycles it after reading a pixel. It does
+  not open the color-picker dialog or record a recent color; recent colors are recorded when
+  the color picker is applied.
+- `CanvasRenderer.render` / `renderInto` first try JNI `composite`; on `UnsatisfiedLinkError`
+  or `RuntimeException`, they fall back to Android `Canvas` drawing. The fallback respects
+  visibility and opacity. Starting strokes and flood fill do **not** have this fallback.
+- Native `compositeImages` starts with the requested background and blends layers in array
+  order, so later array entries appear on top. JNI accepts at most 32 layers and requires
+  matching layer/opacity array lengths and equal bitmap dimensions.
+
+For completeness, the C++ API also exposes `validImage`, `validAlphaImage`, `clipRect`,
+`argbToNative`, `nativeToArgb`, `blendNative`, `eraseNative`, both `clearImage` overloads,
+both `drawMaskSegment` and `drawMaskShape` overloads, both `compositeStroke` overloads,
+`fillImage`, `compositeImages`, and `imagePixel`. JNI `BitmapLock` validates RGBA_8888/A_8
+formats and strides and unlocks pixels on destruction.
+
+## 5. Document, layers, history, and canvas operations
+
+### `EditorDocument` operations
+
+| Operation | Behavior |
+|---|---|
+| `create`, `validateDimensions` | Create one transparent `Layer 1`; enforce 16–8192 per side and at most 16,000,000 pixels. |
+| `snapshot`, `markSaved`, `markRecovery` | Return the current state; clear dirty only when the saved snapshot is the current identity; recovery marks dirty. |
+| `setHistoryBudget` | Clamp entries to 4–64, enforce a positive byte budget, and trim existing history. |
+| `commit` | Validate layer dimensions, push a weighted `Entry(before, after, label)`, publish `after`, mark dirty, trim, and notify. |
+| `undo`, `redo` | Move history nodes and publish the corresponding state; mark dirty and notify. |
+| `selectLayer` | Change only `selectedLayer` and notify; it does not create a history entry or mark the document dirty. |
+| `addLayer` | Add a transparent layer named `Layer N`, select it, and commit `Add layer`; maximum 32 layers. |
+| `deleteLayer` | Remove the selected layer by default, keep at least one, choose a nearby selection, and commit `Delete layer`. |
+| `duplicateLayer` | Copy the selected bitmap, allocate a new ID, name it `<name> copy`, insert after the source, select it, and commit. |
+| `moveLayer` | Move by the supplied direction with clamped target index and commit `Reorder layer`. |
+| `updateLayer` | Update name/visibility/opacity (opacity clamped 0–255) and commit `Layer properties`; name editing is not exposed in the layer dialog. |
+| `commitLayerBitmap`, `clearActiveLayer` | Replace a layer bitmap after dimension validation; clear creates a transparent bitmap and commits `Clear layer`. |
+| `setBackground` | Commit a background-only change as `Canvas background`. |
+| `buildResizedState`, `resize` | Validate new dimensions; scale every layer by the minimum width/height ratio with filtering and center it; background-only resize shares layers. Commit as `Resize canvas` or `Canvas background`. |
+| `flatten`, `thumbnail` | Render a full bitmap or a thumbnail scaled so its largest dimension is at most the requested size (default 256). |
+
+### Layer dialog
+
+`LayersDialog.show` builds rows in `state.layers` order. Each row shows the layer name,
+visibility switch, `Opacity n / 255` label and 0–255 SeekBar, and `Select`, `Up`, `Down`
+buttons. The row itself also selects the layer. `Add`, `Duplicate`, and `Delete selected layer`
+call the corresponding document operations and rebuild the dialog. A failure to delete the
+last layer produces `Keep at least one layer`.
+
+**Ordering caution:** the dialog displays index 0 first, while both renderers draw index 0
+first and later indices on top. `Up` calls `moveLayer(-1)` and `Down` calls `moveLayer(1)`.
+This makes the visible list order and the Up/Down labels appear inconsistent with the rendered
+stack. The host raster test establishes that later layers contribute on top, but the UI
+consequence still needs device confirmation; see section 11.
+
+### Undo/redo stack
+
+`UndoRedoStack<T>` stores `Entry(before, after, label)` nodes with weights. Its public API is
+`push`, `undo`, `redo`, `trim`, `allEntries`, and `clear`, plus `undoSize`, `redoSize`,
+`canUndo`, and `canRedo`. A new push discards redo nodes. Undo adds to the front of redo;
+redo removes from the front and returns to undo. `trim` retains at least one undo node and
+evicts oldest undo nodes when entry or weighted-byte limits are exceeded; weight accounting
+follows nodes as they move between stacks. `allEntries` returns undo nodes followed by redo
+nodes. History is memory-only and is not written to project JSON or `.ibis` archives.
+
+## 6. Color math, picker, and palettes
+
+### `ColorMath`
+
+| API | Contract |
+|---|---|
+| `clampByte`, `argb`, `alpha` / `red` / `green` / `blue` | Clamp channels to 0–255 and pack/unpack Android ARGB. |
+| `clampUnit` | Clamp to 0–1; NaN becomes 0. |
+| `normalizeHue` | Wrap degrees into 0–360; NaN/infinite hue becomes 0. |
+| `hsvToArgb` | Convert hue/saturation/value plus alpha to ARGB with rounded channels. |
+| `argbToHsv` | Convert ARGB to `Hsv(hue, saturation, value, alpha)`; achromatic colors use hue 0. |
+| `parseHex` | Trim whitespace and one optional `#`; accept exactly 6 or 8 hexadecimal digits. Six digits mean opaque RGB; eight mean AARRGGBB. Invalid lengths/characters/signs return null. |
+| `hex` | Format as uppercase `#AARRGGBB` using locale-independent formatting. |
+
+HSV round trips can differ by one channel unit because of floating-point rounding. RGB,
+HEX, and alpha edits in `ColorPickerModel` preserve exact entered ARGB channels. Native
+premultiplied conversion collapses alpha-zero pixels to zero, so transparent RGB is not
+guaranteed to survive a native raster round trip even though the picker model retains it.
+
+### `ColorPickerModel`
+
+The model owns `hue`, `saturation`, `value`, `alpha`, and `color`; `previousColor` is fixed at
+the value with which the editing session opened. Its API is:
+
+- `setHue`, `setSaturation`, `setValue`: update HSV and derive a new color.
+- `setHsv`: normalize hue, clamp saturation/value/alpha, and derive the color.
+- `setAlpha`: change only alpha and preserve exact RGB channels.
+- `setRgb` / `setColor`: retain exact entered ARGB and derive HSV; `preserveHue` keeps the
+  prior hue for achromatic/black edits when requested.
+- `setHex`: strictly parse and apply a HEX value with hue preservation.
+- `pureHueColor`: return the current hue at full saturation/value and opacity.
+
+### Picker layout and interactions
+
+The dependency-free `ColorPickerDialog` uses a scrollable dark `AlertDialog` with
+`Cancel` and `Apply`. `Current` updates as the model changes; `Previous` remains the opening
+color. The HEX field accepts `#RRGGBB` or `#AARRGGBB` and displays `#AARRGGBB`.
+
+| Tab / panel | Controls |
+|---|---|
+| `HSB` | `ColorWheelView` hue ring; `SaturationValueView` rotated diamond (horizontal saturation, vertical value); H (0–360), S (0–100), and B (0–100) sliders with numeric fields and −/+ buttons. |
+| `RGB` | R/G/B sliders (0–255), numeric fields, and −/+ buttons. |
+| `Palette` | Custom palette grid, `Add current`, `Remove`, `Recent colors`, `Clear`, and recent-color grid. Tap a swatch to select it. |
+| Always visible | Opacity numeric field (0–255, −/+) and a separate transparency-aware `OpacitySliderView`; the numeric channel control itself has no SeekBar. |
+
+`ChannelControl` synchronizes its SeekBar, numeric editor, and buttons through the model.
+The originating focused editor may retain its text while other controls normalize; an
+`updating` guard prevents recursive callbacks. Valid HEX input is applied as it is typed;
+invalid HEX is never applied, and focus loss/Apply can report it (Apply always rejects it).
+Apply validates **all** RGB, HSB, and opacity controls, including controls on hidden tabs,
+and validates HEX before recording the recent color and invoking the selection callback.
+Cancel does not invoke the color-selection callback or record a recent color; palette
+Add/Remove/Clear operations write preferences immediately and are not rolled back by Cancel.
+
+Custom views are:
+
+- `ColorWheelView`: sweep-gradient hue ring, ring-only touch slop, angle-to-hue mapping.
+- `SaturationValueView`: 45-degree rotated square with white-to-hue saturation gradient and
+  transparent-to-black value gradient; touch coordinates are inverse-rotated.
+- `ColorSwatchView`: checkerboard plus ARGB color and selection border.
+- `OpacitySliderView`: checkerboard, transparent-to-opaque gradient, draggable thumb.
+- `Checkerboard`: one lazily created shared 16×16 tile/shader.
+
+Their public configuration/callback pairs are `setHue` / `onHueChanged`,
+`setSelection` / `onSelectionChanged`, `setColor` / `setSelectedState`, and
+`setValues` / `onOpacityChanged`; the views handle touch cancellation and detach shader resources.
+
+### Palettes and `PaletteStore`
+
+The picker declares default colors white, black, `#FF5252`, `#FFC107`, `#4CAF50`,
+`#2196F3`, `#9C39B4`, `Ui.ACCENT` (`#2196F3`), and `Ui.CYAN` (`#4FC3F7`). The displayed
+custom grid is `DEFAULT_COLORS + savedCustomColors` with duplicates removed, so the repeated
+blue default is not shown twice.
+
+`PaletteStore` uses SharedPreferences `ibisrust_palettes`:
+
+| API / key | Behavior |
+|---|---|
+| `colors()` / `custom_colors` | Read up to 24 custom ARGB colors; invalid entries are skipped, duplicates removed, order retained. |
+| `recentColors()` / `recent_colors` | Read up to 32 recent colors with the same parser rules. |
+| `add(color)` | Add a new custom color; return false for an exact duplicate or a full palette. |
+| `remove(color)` | Remove an exact custom color; return false if absent. Default colors are not removable unless explicitly added as custom. |
+| `recordRecent(color)` | Put the applied color first, remove duplicates, retain at most 32. |
+| `clearRecent()` | Remove the recent-colors preference. |
+| Storage encoding | Comma-separated uppercase eight-digit ARGB values; six-digit input is interpreted as opaque. |
+
+Palette grids use four columns below 420 dp screen width and six columns otherwise. Palette
+persistence and touch behavior have host model coverage but no device verification.
+
+## 7. Project persistence, recovery, import, and export
+
+### `ProjectStore` API
+
+| API | Behavior |
+|---|---|
+| `listProjects` | Read valid app-private project directories, skip damaged/hidden entries, sort by `updatedAt` descending. |
+| `load` | Load a project and verify that metadata ID matches its directory. |
+| `request`, `save`, `deleteProject` | Capture an immutable-by-convention snapshot; synchronously save under a lock; recursively delete a project. |
+| `loadThumbnail` | Decode `cover.png`, allowing scaled thumbnail dimensions. |
+| `hasRecovery`, `saveRecovery`, `loadRecovery`, `clearRecovery` | Check, write, load, and remove `recovery/current`; loading marks the document dirty. |
+| `importArchive` | Copy an SAF URI to cache, safely extract a custom ZIP, read it, assign a new UUID, save it, and clean temporary files. |
+| `exportPng` | Render the supplied state and compress PNG to an SAF output stream; transparent mode ignores canvas background. |
+| `exportArchive` | Write a complete project snapshot to a temporary directory and ZIP its files to an SAF output stream. |
+
+Private helpers implement atomic temporary/backup directory replacement, JSON metadata and
+PNG layer reading/writing, bitmap bounds/dimension validation, ZIP extraction, canonical path
+containment, and recursive deletion. A failed save attempts to restore an existing backup.
+
+### On-disk format (format 1)
+
+Projects live under `filesDir/projects/<projectId>`; recovery uses `filesDir/recovery/current`;
+imports use `cacheDir/imports`. A project directory contains:
+
+| File / field | Meaning |
+|---|---|
+| `project.json` | `format` (must be 1), `id`, `name` (default `Untitled`), `width`, `height`, `background` (ARGB integer), `selectedLayer`, `updatedAt`, and `layers`. |
+| `layers` array | Each entry contains `id`, `name`, `visible`, `opacity`, and `file`; files are named `layers/%04d.png` by index. |
+| `layers/*.png` | Full-canvas ARGB layer images; loading requires exact canvas dimensions, valid unique IDs, 1–32 layers, and valid selection. |
+| `cover.png` | Rendered project thumbnail, scaled to a maximum dimension of 256 where needed. |
+
+Reader defaults include `format = 1`, `background = 0`, `selectedLayer = 0`, `updatedAt = 0`,
+layer ID `index + 1`, layer name `Layer N`, `visible = true`, and `opacity = 255`; the writer
+emits the fields and sets `updatedAt` to the current time. Required metadata/layer file fields
+are still validated when read.
+
+The `.ibis` backup is a ZIP containing this custom format, not a claim of compatibility with
+the official IbisPaint project format. Undo/redo history, editor tool state, and settings are
+not included. Import rejects paths outside the extraction directory, more than 128 entries,
+entries larger than 64 MiB when declared, and more than 256 MiB total copied/extracted data.
+The import UI offers ZIP and octet-stream MIME types but ultimately validates this custom
+format.
+
+### Save and recovery flow
+
+`MainActivity.queueEditorSave` captures a `ProjectRequest` and change version. With auto-save
+enabled (or manual Save), it saves the project and clears recovery only if the version is
+unchanged. With auto-save disabled, it writes a recovery snapshot. Save failures attempt a
+recovery write and toast the original error. `scheduleAutoSave` uses the configured interval;
+pause, menu navigation, and state changes schedule saves. `markSaved` protects against marking
+a newer state saved after an asynchronous write.
+
+PNG and archive exports capture snapshots before launching SAF. They do not include subsequent
+edits made after capture. Import assigns a fresh project ID and immediately saves the imported
+project; temporary archive/extraction directories are removed in `finally` blocks.
+
+## 8. Settings, resources, and UI helpers
+
+### `SettingsStore`
+
+Preferences are stored in `ibisrust_settings`. Low-RAM detection is
+`ActivityManager.isLowRamDevice || memoryClass <= 128`.
+
+| Property / key | Default | Range | Effect |
+|---|---|---|---|
+| `autoSave` / `auto_save` | true | Boolean | Enable periodic project saves; disabling writes recovery snapshots instead. |
+| `autoSaveIntervalSeconds` / `auto_save_interval` | 30 | 15–300 seconds | Delay between scheduled saves. |
+| `reduceMotion` / `reduce_motion` | false | Boolean | Suppress the short screen fade. |
+| `keepScreenOn` / `keep_screen_on` | true | Boolean | Set/clear `FLAG_KEEP_SCREEN_ON` in the editor. |
+| `historyEntries` / `history_entries` | 16 low-RAM, otherwise 32 | 4–64 | Maximum undo entries. |
+| `historyMegabytes` / `history_megabytes` | 24 low-RAM, otherwise 64 | 8–256 | History byte budget; `historyBytes` converts MiB to bytes. |
+
+### Theme and widgets
+
+| `Ui` color | Value | Use |
+|---|---|---|
+| `BACKGROUND` | `#202124` | Main screens/system bars. |
+| `CANVAS_BACKGROUND` | `#18191B` | Area around the canvas. |
+| `SURFACE` | `#303134` | Cards and editor panels. |
+| `SURFACE_ALT` | `#3E3F42` | Buttons, inputs, rows. |
+| `TEXT` | `#F1F1F1` | Primary text. |
+| `MUTED` | `#B0B0B0` | Captions. |
+| `ACCENT` | `#2196F3` | Accent/sliders/selection. |
+| `ACCENT_DARK` | `#1976D2` | Selected/primary buttons. |
+| `CYAN` | `#4FC3F7` | Subtitle/icon accent. |
+| `DANGER` | `#FF5252` | Destructive actions. |
+
+`Ui` provides `dp`, `rounded`, `text`, `button`, `card`, `divider`, `space`,
+`horizontalSpace`, `sectionTitle`, and `caption`. Buttons have no all-caps transformation,
+44 dp minimum height, rounded backgrounds, and optional primary/danger styling.
+
+The manifest declares the single exported launcher activity, RTL support, backup enabled,
+and `configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize"`; it uses
+`adjustResize` and `Theme.Material.NoActionBar`. Resource colors define the dark system bars
+and blue accents. Launcher resources provide a blue mark/cyan underline, including an
+adaptive icon on API 26+. `app/proguard-rules.pro` keeps `NativeBridge` native method names
+for JNI; release minification is currently disabled.
+
+## 9. Complete source-file and API index
+
+The following inventory covers every pre-existing project file. Detailed behavior is in the
+sections above; this index is the map for future edits.
+
+| Path | Contents / important API |
+|---|---|
+| `.github/workflows/build.yml` | Push/PR/manual Android CI; JDK 17, SDK 34, NDK/CMake, tests/APK/artifact upload. |
+| `.gitignore` | Gradle/Android/build, host-test, and OS artifact exclusions. |
+| `build.gradle.kts` | AGP 8.2.2 and Kotlin 1.9.22 plugin declarations. |
+| `settings.gradle.kts` | Plugin/dependency repositories and `:app` inclusion. |
+| `gradle.properties` | JVM heap, AndroidX/Jetifier disabled, nontransitive R, Kotlin style, NDK version. |
+| `gradlew`, `gradlew.bat` | Gradle wrapper launchers. |
+| `gradle/wrapper/gradle-wrapper.jar` | Wrapper binary. |
+| `gradle/wrapper/gradle-wrapper.properties` | Gradle 8.2 distribution and wrapper paths. |
+| `agents/  skills/  vibecoding-quality-engine /SKILL.md` | Existing general quality-engine Skill; preserve literal spaces. |
+| `agents/  skills/  vibecoding-quality-engine /README.md` | Existing Skill usage/install documentation; preserve literal spaces. |
+| `app/build.gradle.kts` | SDK/ABI/native build/version/dependencies; JUnit test dependency only. |
+| `app/proguard-rules.pro` | JNI native-method keep rule. |
+| `app/src/main/AndroidManifest.xml` | Application/activity/theme/launcher declaration. |
+| `app/src/main/java/com/ibisrust/noir/MainActivity.kt` | Lifecycle and screen methods; project card/delete/open/recover/create; editor/tool/edit bars; save/autosave/settings; SAF results; bitmap/toast helpers. |
+| `app/src/main/java/com/ibisrust/noir/data/CanvasRenderer.kt` | `render`, `renderInto`, `thumbnail`, `clearCache`; native/framework fallback and thread-local cache. |
+| `app/src/main/java/com/ibisrust/noir/data/NativeBridge.kt` | `isLoaded`; external `clear`, `drawMaskSegment`, `drawMaskShape`, `compositeStroke`, `fill`, `composite`, `pixel`. |
+| `app/src/main/java/com/ibisrust/noir/data/PaletteStore.kt` | `colors`, `recentColors`, `add`, `remove`, `recordRecent`, `clearRecent`; 24/32 limits and preference encoding. |
+| `app/src/main/java/com/ibisrust/noir/data/ProjectStore.kt` | ProjectInfo/ProjectRequest; list/load/request/save/delete/thumbnail/recovery/import/export methods and private format/ZIP/path helpers. |
+| `app/src/main/java/com/ibisrust/noir/data/SettingsStore.kt` | Six persisted properties and low-RAM defaults described above. |
+| `app/src/main/java/com/ibisrust/noir/model/Document.kt` | `Layer`, `EditorState`, `EditorDocument`; all document/layer/resize/history operations and constants. |
+| `app/src/main/java/com/ibisrust/noir/model/UndoRedoStack.kt` | Generic `Entry`, `Move`, `Node`; push/undo/redo/trim/allEntries/clear and redo discard. |
+| `app/src/main/java/com/ibisrust/noir/ui/CanvasDialogs.kt` | `newCanvas`, `resize`, `exportPng`, `rename`; form/input/background validation helpers. |
+| `app/src/main/java/com/ibisrust/noir/ui/ColorMath.kt` | `Hsv` and all conversion/clamping/HEX functions. |
+| `app/src/main/java/com/ibisrust/noir/ui/ColorPickerDialog.kt` | Picker tabs, previews, HSB/RGB/palette/opacity panels, `ChannelControl`, synchronization, validation, palette rendering. |
+| `app/src/main/java/com/ibisrust/noir/ui/ColorPickerModel.kt` | HSV/ARGB model, previous color, exact RGB/HEX/alpha and hue-preservation methods. |
+| `app/src/main/java/com/ibisrust/noir/ui/ColorPickerViews.kt` | `Checkerboard`, `ColorWheelView`, `SaturationValueView`, `ColorSwatchView`, `OpacitySliderView` and their setters/callbacks/touch handling. |
+| `app/src/main/java/com/ibisrust/noir/ui/DrawingView.kt` | `Tool`, `StrokeSession`, `Gesture`; public setters/operations, touch/draw/fill/picker/transform/render/dispose internals. |
+| `app/src/main/java/com/ibisrust/noir/ui/LayersDialog.kt` | `show`, `rebuild`, `changed`, `layerRow`; layer row/actions and ordering behavior. |
+| `app/src/main/java/com/ibisrust/noir/ui/Ui.kt` | Dark palette and all widget/layout helper functions. |
+| `app/src/main/cpp/CMakeLists.txt` | Builds shared `ibisrust` from `raster.cpp` and `ibisrust_jni.cpp`; C++11, warnings/O2, log/jnigraphics/android links. |
+| `app/src/main/cpp/raster.h` | `Image`, `AlphaImage`, `Rect`, native tool IDs, validation/clipping, color/blend/clear/mask/stroke/fill/composite/pixel declarations. |
+| `app/src/main/cpp/raster.cpp` | Color conversion, premultiplied blending/erasing, segment/shape masks, long-segment optimization, flood fill, composition, pixel access. |
+| `app/src/main/cpp/ibisrust_jni.cpp` | `BitmapLock` and JNI implementations for every `NativeBridge` external method; 32-layer bound and resource cleanup. |
+| `app/src/main/res/drawable/ic_launcher_foreground.xml` | Vector launcher foreground. |
+| `app/src/main/res/mipmap-anydpi/ic_launcher.xml` | Legacy/vector launcher icon. |
+| `app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml` | Adaptive launcher icon. |
+| `app/src/main/res/values/colors.xml` | System background and accent resources. |
+| `app/src/main/res/values/strings.xml` | Application name. |
+| `app/src/main/res/values/themes.xml` | Material dark no-action-bar theme and system-bar colors. |
+| `app/src/test/java/com/ibisrust/noir/model/UndoRedoStackTest.kt` | Three history tests: undo/redo/branch discard, trimming, empty stack. |
+| `app/src/test/java/com/ibisrust/noir/ui/ColorMathTest.kt` | Four tests: primary conversions, rounding tolerance, strict HEX, hue/channel clamping. |
+| `app/src/test/java/com/ibisrust/noir/ui/ColorPickerModelTest.kt` | Six tests: synchronized HSB, achromatic hue, HEX/alpha, exact channels, invalid values. |
+| `tools/README.md` | Host verifier usage and its non-substitute for Android/device testing. |
+| `tools/requirements-dev.txt` | Optional `tree-sitter` and `tree-sitter-kotlin` parser dependencies. |
+| `tools/test_raster.cpp` | Host C++ tests for layout, mask accumulation, stroke/eraser, alpha masks, long segments/equivalence, fill, composition/clipping. |
+| `tools/verify.py` | Project shape/XML/JNI checks, optional Kotlin parser, host C++ test compilation/execution; `--skip-raster`. |
+
+## 10. Dependencies, build, tests, and verification
+
+### Build configuration
+
+- Root plugins: `com.android.application` 8.2.2 and `org.jetbrains.kotlin.android` 1.9.22.
+- App: namespace/application ID `com.ibisrust.noir`; compile/target SDK 34; min SDK 24;
+  version 1.0.0; Java/Kotlin JVM target 1.8; release minification disabled.
+- Native: CMake 3.22.1, NDK 25.1.8937393, C++11, `-O2 -fno-strict-aliasing`; ABIs
+  `armeabi-v7a`, `arm64-v8a`, `x86_64`.
+- Gradle properties: `-Xmx2g`, UTF-8, AndroidX and Jetifier disabled, nontransitive R classes,
+  official Kotlin style. Wrapper distribution is Gradle 8.2.
+- Runtime dependencies: Android framework only. Test dependency: `junit:junit:4.13.2`.
+
+### CI
+
+`.github/workflows/build.yml` runs on push, pull request, and `workflow_dispatch` on
+`ubuntu-22.04`. It uses `actions/checkout@v7`, `actions/setup-java@v6` (Temurin 17),
+`android-actions/setup-android@v4`, and installs platform 34, build-tools 34.0.0, NDK
+25.1.8937393, and CMake 3.22.1. The build command is:
+
+```sh
+./gradlew --no-daemon --stacktrace testDebugUnitTest assembleDebug
+```
+
+It uploads `app/build/outputs/apk/debug/*.apk` as `ibisrust-noir-debug-apk`, fails if no file
+is found, and retains artifacts for 14 days.
+
+### Host checks and tests
+
+Run from the repository root:
+
+```sh
+python3 tools/verify.py
+# Structural checks without compiling host raster tests:
+python3 tools/verify.py --skip-raster
+```
+
+The verifier checks required project files, min SDK/ABIs, absence of WebView/HTML/CSS/JS,
+wrapper presence, XML parsing, and exact Kotlin/JNI method-name agreement. If the optional
+parser packages from `tools/requirements-dev.txt` are installed, it also parses Kotlin.
+Otherwise Kotlin syntax is reported as `SKIP`. With a host C++ compiler it compiles and runs
+`tools/test_raster.cpp` with `raster.cpp` using C++11, optimization, warnings, and pedantic
+checks. These checks do not replace Gradle, an Android build, or device testing.
+
+There are 13 Kotlin test methods in the three test files listed in section 9. The host native
+suite covers color layout, non-accumulating masks, stroke opacity/eraser, alpha masks,
+long-diagonal and optimized-segment equivalence, connected/randomized fill, and composition/
+clipping. At color-picker head `87dd32c`, CI runs `50446179541` and `50446169479` passed.
+In the documentation audit, the local verifier passed raster and project-shape/JNI checks;
+Kotlin syntax was skipped. No local Gradle build, APK, emulator, or device test was available.
+GitHub listed APK artifacts for the successful CI runs, but artifact downloads failed with
+blob-storage `EOF`; do not claim a locally inspected APK or runtime result.
+
+## 11. Limitations, known issues, and open work
+
+| Status / priority | Finding | Evidence and required follow-up |
+|---|---|---|
+| Source-confirmed inconsistency / P1 | Layer list order and `Up`/`Down` appear reversed relative to visual compositing. | Renderer loops draw later indices on top; dialog lists index 0 first and uses -1 for Up/+1 for Down. Confirm the user-visible result on a device, then fix direction/labels together and add a regression test. |
+| Verification gap / P1 | No on-device or local APK verification; artifact downloads failed. | CI success is build evidence only. Run Gradle tests/APK and device smoke tests; retain the download error rather than claiming an APK was inspected. |
+| Design limitation / P1 | Drawing and flood fill require the native library; only rendering has a framework fallback. | `beginStroke` and `fillAt` check `NativeBridge.isLoaded`. Test supported ABIs and report unsupported-device behavior. |
+| Source-review risk / P2 | Screen/document state is not restored from `savedInstanceState`. | Manifest handles several configuration changes, but process death can lose the current screen/document unless a save/recovery snapshot exists. Test rotation/process death before changing lifecycle code. |
+| Source-review risk / P2 | Asynchronous resize/fill/export paths need stale-result and bitmap-ownership scrutiny. | Resize checks document/version but does not recycle a stale resized result; fill checks document identity/session; exports use captured snapshots. Test rapid navigation/editing and low memory. |
+| Source-review risk / P2 | Hidden color-picker controls participate in Apply validation. | Invalid text on a hidden tab can block Apply. Test and, if confirmed undesirable, validate only visible/relevant inputs or normalize them deliberately. |
+| Unverified runtime / P2 | Palette persistence, exact picker interaction, save/recovery, import/export, gestures, and history UI lack device coverage. | Add device/emulator smoke tests and round-trip checks; do not mark these complete from host model tests alone. |
+| Documentation gap / P3 | No root `README.md` in the merged tree. | Historical commits relocated the Skill docs; usage is in the existing Skill README and `tools/README.md`. Do not create an unrequested replacement in this task. |
+| Minor source observation / P3 | The default palette declares `#2196F3` twice. | `distinct()` prevents a duplicate displayed swatch; clean up only if desired, with a palette regression check. |
+| Roadmap state | No explicit planned or abandoned application feature was found in source/history. | Do not invent roadmap items. Record future requests in section 12 with an explicit status and reason. |
+
+Absent capabilities include pressure/tilt input, selection/transform tools, text, brush
+textures/blend modes, layer masks, cloud sync, persistent undo history, and guaranteed
+official-IbisPaint archive compatibility. They are **not implemented and are not approved
+planned features merely by appearing in this list**; add them to the change register only
+when the user requests them.
+
+## 12. Feature/change register and maintenance contract
+
+### Current register
+
+| ID | Status | Feature / decision | Source / verification |
+|---|---|---|---|
+| F-001 | Implemented | Initial native Android app, raster editor, layers/history, persistence, and CI. | `b993ed7000a5baa06aa558178614aea208d542c5`; PR #1 merge `245db1ac7f76b33c3c09110d49e7925a1eed0863`; CI build evidence, not device proof. |
+| D-001 | Completed documentation move | Relocated general Skill and README into the literal space-containing `agents/` path. | `36793283929abbad1bb408f6aec6d8b0d63f1d4d`, `cd89159b5ede79cbf334f53ee83e05245eabcdb2`; preserve paths. |
+| F-002 | Implemented | Applied Classic Dark charcoal/blue/cyan visual direction. | `a050c6cf5c6dfeda5d89ae5453101508622b80fc`; PR #2 merge `bfdf9b7866072e67916f1f1adb0fe6f47ec435fc`. |
+| F-003 | Implemented | Redesigned native color picker with Android-independent math/model/views, exact ARGB edits, synchronized HSV, strict HEX, Previous/Current, and palettes. | `87dd32c82d5ca726941e2544c5b4e8fc19e9a162`; PR #3 merge `20d5976bdf95f3b6b4cf602b4e42f7cd34e2ccdb`; CI runs passed. |
+| B-001 | Open suspected UI bug | Layer list/order and Up/Down semantics need confirmation and correction. | Source/host composition evidence above; device reproduction not yet performed. |
+| V-001 | Open verification task | Complete Android build and device/runtime validation, including persistence and import/export. | Local APK/device unavailable; artifact download EOF recorded. |
+| DOC-001 | Open documentation gap | Root README is absent. | Merged tree inspection; no replacement created for this task. |
+| PLAN-001 | None recorded | Planned application features. | No explicit roadmap/TODO found; future requests must be added explicitly. |
+| AB-001 | None recorded | Abandoned application features. | No explicit abandonment found; documentation moves are not product abandonment. |
+
+### Required protocol for every future change
+
+For **every future feature addition, modification, or removal**, add or update a row in this
+register and update both Skills in the same change. Do not silently delete the old entry.
+
+1. **Addition:** assign an ID and status (`planned`, `implemented`, or `blocked`); record the
+   user-visible behavior, screens/controls/interactions, source files, dependencies/configuration,
+   persistence/rendering effects, limitations, and tests. Mark verification separately.
+2. **Modification:** reference the prior ID and record old versus new behavior, migration or
+   compatibility effects, changed files/configuration, and superseded decisions. Keep useful
+   history rather than overwriting it without a note.
+3. **Removal:** mark the entry `removed` or `abandoned`, record the reason, replacement or
+   migration path, and every affected screen/API/document reference. Do not remove a feature
+   from the register without recording its disposition.
+4. Update the relevant sections here and the current-state/priority/commit sections in
+   [project-continuity.md](project-continuity.md). Inspect source and recent commits, run the
+   real relevant checks, and state exactly what passed, was skipped, or remains unverified.
+5. Never mark unfinished or untested functionality as completed, and preserve the existing
+   general quality-engine Skill without creating duplicate Skills.
+
+### Documentation change record
+
+| Baseline | Record |
+|---|---|
+| `20d5976` | Initial exhaustive reference created from the complete source inventory, commit/PR history, CI results, and host verifier. Future changes must append/update the register above and the continuity snapshot. |
