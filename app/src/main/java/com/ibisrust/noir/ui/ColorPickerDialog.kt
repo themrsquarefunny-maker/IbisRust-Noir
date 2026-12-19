@@ -2,296 +2,649 @@ package com.ibisrust.noir.ui
 
 import android.app.AlertDialog
 import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.Canvas
+import android.content.res.ColorStateList
 import android.graphics.Color
-import android.graphics.Paint
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
-import android.view.MotionEvent
+import android.view.Gravity
 import android.view.View
+import android.widget.Button
 import android.widget.EditText
-import android.widget.HorizontalScrollView
+import android.widget.FrameLayout
+import android.widget.GridLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.SeekBar
+import android.widget.Toast
 import com.ibisrust.noir.data.PaletteStore
-import java.util.Locale
 
-class ColorWheelView(context: Context) : View(context) {
-    var onColorChanged: (Int) -> Unit = {}
-    private var wheelBitmap: Bitmap? = null
-    private var currentColor: Int = Color.WHITE
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-    private val selectorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 3f
-        color = Color.WHITE
-    }
-
-    init {
-        isFocusable = true
-    }
-
-    fun setColor(color: Int) {
-        currentColor = color
-        invalidate()
-    }
-
-    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-        super.onSizeChanged(w, h, oldw, oldh)
-        buildWheel(maxOf(1, minOf(w, h)))
-    }
-
-    private fun buildWheel(size: Int) {
-        val resolution = minOf(256, size)
-        if (resolution <= 0) return
-        val pixels = IntArray(resolution * resolution)
-        val center = (resolution - 1) * 0.5f
-        val radius = resolution * 0.5f
-        val hsv = FloatArray(3)
-        for (y in 0 until resolution) {
-            for (x in 0 until resolution) {
-                val dx = x - center
-                val dy = y - center
-                val distance = Math.sqrt((dx * dx + dy * dy).toDouble()).toFloat()
-                if (distance > radius) {
-                    pixels[y * resolution + x] = Color.TRANSPARENT
-                } else {
-                    val hue = Math.toDegrees(Math.atan2(dy.toDouble(), dx.toDouble())).toFloat()
-                    hsv[0] = (hue + 360f) % 360f
-                    hsv[1] = (distance / radius).coerceIn(0f, 1f)
-                    hsv[2] = 1f
-                    pixels[y * resolution + x] = Color.HSVToColor(hsv)
-                }
-            }
-        }
-        val created = try {
-            Bitmap.createBitmap(pixels, resolution, resolution, Bitmap.Config.ARGB_8888)
-        } catch (_: OutOfMemoryError) {
-            invalidate()
-            return
-        }
-        val previous = wheelBitmap
-        wheelBitmap = created
-        if (previous != null && !previous.isRecycled) previous.recycle()
-        invalidate()
-    }
-
-    override fun onDraw(canvas: Canvas) {
-        super.onDraw(canvas)
-        val bitmap = wheelBitmap ?: return
-        val side = minOf(width, height)
-        val left = (width - side) * 0.5f
-        val top = (height - side) * 0.5f
-        canvas.drawBitmap(bitmap, null, android.graphics.RectF(left, top, left + side, top + side), paint)
-        val hsv = FloatArray(3)
-        Color.colorToHSV(currentColor, hsv)
-        val angle = Math.toRadians(hsv[0].toDouble())
-        val distance = hsv[1] * side * 0.5f
-        val x = left + side * 0.5f + Math.cos(angle).toFloat() * distance
-        val y = top + side * 0.5f + Math.sin(angle).toFloat() * distance
-        selectorPaint.color = if (Color.alpha(currentColor) < 80) Ui.MUTED else Color.WHITE
-        canvas.drawCircle(x, y, 7f, selectorPaint)
-    }
-
-    override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (event.actionMasked != MotionEvent.ACTION_DOWN && event.actionMasked != MotionEvent.ACTION_MOVE) {
-            return super.onTouchEvent(event)
-        }
-        val bitmap = wheelBitmap ?: return true
-        val side = minOf(width, height)
-        val centerX = width * 0.5f
-        val centerY = height * 0.5f
-        val dx = event.x - centerX
-        val dy = event.y - centerY
-        val radius = side * 0.5f
-        val distance = Math.sqrt((dx * dx + dy * dy).toDouble()).toFloat()
-        if (distance > radius + 12f) return true
-        val hsv = FloatArray(3)
-        Color.colorToHSV(currentColor, hsv)
-        hsv[0] = (Math.toDegrees(Math.atan2(dy.toDouble(), dx.toDouble())).toFloat() + 360f) % 360f
-        hsv[1] = (distance / radius).coerceIn(0f, 1f)
-        hsv[2] = 1f
-        currentColor = Color.HSVToColor(Color.alpha(currentColor), hsv)
-        onColorChanged(currentColor)
-        invalidate()
-        return true
-    }
-
-    override fun onDetachedFromWindow() {
-        wheelBitmap?.let { if (!it.isRecycled) it.recycle() }
-        wheelBitmap = null
-        super.onDetachedFromWindow()
-    }
-}
-
-/** A complete color editor with wheel, numeric input, and persistent palettes. */
+/** Native, dependency-free color editor with synchronized HSB, RGB, and palette controls. */
 class ColorPickerDialog(
     private val context: Context,
     initialColor: Int,
     private val onColorSelected: (Int) -> Unit
 ) {
+    private enum class PickerTab(val label: String) {
+        HSB("HSB"), RGB("RGB"), PALETTE("Palette")
+    }
+
+    private data class PaletteEntry(val view: ColorSwatchView, val color: Int)
+
     private val paletteStore = PaletteStore(context)
-    private var currentColor = initialColor
-    private var inputSource = "wheel"
+    private val model = ColorPickerModel(initialColor)
+    private val rgbControls = ArrayList<ChannelControl>(3)
+    private val hsvControls = ArrayList<ChannelControl>(3)
+    private val tabButtons = HashMap<PickerTab, Button>()
+    private val customEntries = ArrayList<PaletteEntry>()
+    private val recentEntries = ArrayList<PaletteEntry>()
+
+    private var activeTab = PickerTab.HSB
     private var updating = false
+    private var hexDirty = false
+    private var savedCustomColors: List<Int> = emptyList()
+    private var recentColors: List<Int> = emptyList()
+    private var palettesDirty = true
+    private var hexCacheColor: Int? = null
+    private var hexCacheValue = ""
+    private var describedHue = -1
+    private var describedSaturation = -1
+    private var describedValue = -1
+    private var describedAlpha = -1
+    private lateinit var dialog: AlertDialog
     private lateinit var wheel: ColorWheelView
+    private lateinit var saturationValue: SaturationValueView
+    private lateinit var currentPreview: ColorSwatchView
+    private lateinit var previousPreview: ColorSwatchView
     private lateinit var hexInput: EditText
-    private lateinit var redInput: EditText
-    private lateinit var greenInput: EditText
-    private lateinit var blueInput: EditText
-    private lateinit var alphaInput: EditText
+    private lateinit var hsbContent: LinearLayout
+    private lateinit var rgbContent: LinearLayout
+    private lateinit var paletteContent: LinearLayout
+    private lateinit var customPaletteGrid: GridLayout
+    private lateinit var recentPaletteGrid: GridLayout
+    private lateinit var removeCustomButton: Button
+    private lateinit var clearRecentButton: Button
+    private lateinit var opacityNumbers: ChannelControl
+    private lateinit var opacitySlider: OpacitySliderView
 
     fun show() {
         val content = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(Ui.dp(context, 20), Ui.dp(context, 12), Ui.dp(context, 20), Ui.dp(context, 8))
+            setBackgroundColor(Ui.BACKGROUND)
+            setPadding(dp(16), dp(12), dp(16), dp(8))
         }
-        wheel = ColorWheelView(context)
-        wheel.layoutParams = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, Ui.dp(context, 220)
-        )
-        wheel.setColor(currentColor)
-        wheel.onColorChanged = { color ->
-            currentColor = color
-            inputSource = "wheel"
-            updateFields()
-        }
-        content.addView(wheel)
-        content.addView(Ui.space(context, 8))
-        hexInput = input(context, "HEX  #AARRGGBB", InputType.TYPE_CLASS_TEXT)
-        hexInput.setText(hex(currentColor))
-        hexInput.addTextChangedListener(sourceWatcher("hex"))
-        content.addView(hexInput)
-        content.addView(Ui.space(context, 8))
-        val rgbRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-        redInput = input(context, "R", InputType.TYPE_CLASS_NUMBER)
-        greenInput = input(context, "G", InputType.TYPE_CLASS_NUMBER)
-        blueInput = input(context, "B", InputType.TYPE_CLASS_NUMBER)
-        alphaInput = input(context, "A", InputType.TYPE_CLASS_NUMBER)
-        for ((index, field) in listOf(redInput, greenInput, blueInput, alphaInput).withIndex()) {
-            field.addTextChangedListener(sourceWatcher("rgb"))
-            val params = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            if (index > 0) params.leftMargin = Ui.dp(context, 6)
-            field.layoutParams = params
-            rgbRow.addView(field)
-        }
-        content.addView(rgbRow)
-        content.addView(Ui.space(context, 12))
-        content.addView(Ui.caption(context, "Custom palette"))
-        val palette = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, Ui.dp(context, 8), 0, 0)
-        }
-        val defaults = listOf(
-            Color.WHITE, Color.BLACK, Color.rgb(255, 82, 82), Color.rgb(255, 193, 7),
-            Color.rgb(76, 175, 80), Color.rgb(33, 150, 243), Color.rgb(156, 39, 176),
-            Ui.ACCENT, Ui.CYAN
-        )
-        val colors = (defaults + paletteStore.colors()).distinct()
-        for (color in colors) palette.addView(swatch(color))
-        val paletteScroll = HorizontalScrollView(context)
-        paletteScroll.addView(palette)
-        content.addView(paletteScroll)
-        content.addView(Ui.space(context, 8))
-        content.addView(Ui.button(context, "Add current color") {
-            paletteStore.add(currentColor)
-            if (currentColor !in colors) palette.addView(swatch(currentColor))
+        content.addView(buildPreviewRow())
+        content.addView(Ui.space(context, 10))
+        hexInput = textInput("HEX  #AARRGGBB", hex(model.color))
+        hexInput.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                if (updating) return
+                val parsed = ColorMath.parseHex(s?.toString().orEmpty()) ?: return
+                hexDirty = true
+                model.setColor(parsed, preserveHue = true)
+                syncControls(hexInput, preserveSource = true)
+            }
         })
+        hexInput.setOnFocusChangeListener { _, hasFocus ->
+            if (hasFocus || updating) return@setOnFocusChangeListener
+            val parsed = ColorMath.parseHex(hexInput.text.toString())
+            if (parsed != null) {
+                hexDirty = true
+                model.setColor(parsed, preserveHue = true)
+                syncControls(hexInput)
+            } else if (hexDirty) {
+                hexInput.error = "Enter #RRGGBB or #AARRGGBB"
+            }
+        }
+        content.addView(hexInput)
+        content.addView(Ui.space(context, 10))
+        content.addView(buildTabs())
+        content.addView(Ui.space(context, 10))
 
-        val scroll = ScrollView(context)
-        scroll.addView(content)
-        val dialog = AlertDialog.Builder(context)
-            .setTitle("Choose color")
+        hsbContent = buildHsbContent()
+        rgbContent = buildRgbContent()
+        paletteContent = buildPaletteContent()
+        val tabHost = FrameLayout(context)
+        for (view in listOf(hsbContent, rgbContent, paletteContent)) {
+            tabHost.addView(view, FrameLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ))
+        }
+        content.addView(tabHost)
+        content.addView(Ui.space(context, 10))
+        content.addView(buildOpacityControls())
+
+        val scroll = ScrollView(context).apply {
+            isFillViewport = true
+            setBackgroundColor(Ui.BACKGROUND)
+            addView(content)
+        }
+        dialog = AlertDialog.Builder(context)
+            .setTitle("Color picker")
             .setView(scroll)
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Apply", null)
             .create()
-        updateFields()
         dialog.setOnShowListener {
+            dialog.window?.setBackgroundDrawable(Ui.rounded(Ui.BACKGROUND, 16, context))
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                if (applyInput()) {
-                    onColorSelected(currentColor)
-                    dialog.dismiss()
-                }
+                if (!applyInputs()) return@setOnClickListener
+                val selected = model.color
+                paletteStore.recordRecent(selected)
+                onColorSelected(selected)
+                dialog.dismiss()
             }
         }
+        selectTab(PickerTab.HSB)
+        syncControls()
+        renderPalettes()
         dialog.show()
     }
 
-    private fun input(context: Context, hint: String, type: Int): EditText = EditText(context).apply {
-        this.hint = hint
-        inputType = type
-        setSingleLine(true)
-        setTextColor(Ui.TEXT)
-        setHintTextColor(Ui.MUTED)
-        background = Ui.rounded(Ui.SURFACE_ALT, 10f, context)
-        setPadding(Ui.dp(context, 12), Ui.dp(context, 10), Ui.dp(context, 12), Ui.dp(context, 10))
-        textSize = 15f
-    }
-
-    private fun sourceWatcher(source: String) = object : TextWatcher {
-        override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-        override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-            if (!updating) inputSource = source
+    private fun buildPreviewRow(): LinearLayout {
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
-        override fun afterTextChanged(s: Editable?) {}
+        row.addView(previewBlock("Current", true))
+        row.addView(Ui.horizontalSpace(context, 18))
+        row.addView(previewBlock("Previous", false))
+        return row
     }
 
-    private fun updateFields() {
-        if (!::hexInput.isInitialized) return
+    private fun previewBlock(label: String, current: Boolean): LinearLayout {
+        val color = if (current) model.color else model.previousColor
+        val swatch = ColorSwatchView(context)
+        swatch.layoutParams = LinearLayout.LayoutParams(dp(52), dp(52))
+        swatch.setColor(color)
+        swatch.contentDescription = "$label color ${hex(color)}"
+        if (current) currentPreview = swatch else previousPreview = swatch
+        return LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            addView(Ui.caption(context, label))
+            addView(Ui.space(context, 4))
+            addView(swatch)
+        }
+    }
+
+    private fun buildTabs(): LinearLayout {
+        val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+        for (tab in PickerTab.values()) {
+            val button = Ui.button(context, tab.label) { selectTab(tab) }
+            button.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                if (tab.ordinal < PickerTab.values().lastIndex) rightMargin = dp(6)
+            }
+            tabButtons[tab] = button
+            row.addView(button)
+        }
+        return row
+    }
+
+    private fun buildHsbContent(): LinearLayout {
+        val container = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        val selectors = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+        wheel = ColorWheelView(context)
+        wheel.layoutParams = LinearLayout.LayoutParams(0, dp(190), 1f)
+        wheel.onHueChanged = { newHue ->
+            if (!updating) {
+                model.setHue(newHue)
+                syncControls(wheel)
+            }
+        }
+        saturationValue = SaturationValueView(context)
+        saturationValue.layoutParams = LinearLayout.LayoutParams(0, dp(190), 1f)
+        saturationValue.onSelectionChanged = { newSaturation, newValue ->
+            if (!updating) {
+                model.setHsv(model.hue, newSaturation, newValue, model.alpha)
+                syncControls(saturationValue)
+            }
+        }
+        selectors.addView(wheel)
+        selectors.addView(Ui.horizontalSpace(context, 8))
+        selectors.addView(saturationValue)
+        container.addView(selectors)
+        container.addView(Ui.caption(context, "Hue  •  Saturation / value"))
+        container.addView(Ui.space(context, 8))
+        hsvControls += ChannelControl("H", 360, hsvValue(0)) { value, source, preserve ->
+            changeHsv(0, value, source, preserve)
+        }
+        hsvControls += ChannelControl("S", 100, hsvValue(1)) { value, source, preserve ->
+            changeHsv(1, value, source, preserve)
+        }
+        hsvControls += ChannelControl("B", 100, hsvValue(2)) { value, source, preserve ->
+            changeHsv(2, value, source, preserve)
+        }
+        for (control in hsvControls) container.addView(control.container)
+        return container
+    }
+
+    private fun buildRgbContent(): LinearLayout {
+        val container = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        container.addView(Ui.caption(context, "Drag a slider or edit its numeric value"))
+        container.addView(Ui.space(context, 6))
+        val labels = listOf("R", "G", "B")
+        for (index in labels.indices) {
+            val control = ChannelControl(labels[index], 255, channelValue(index)) { value, source, preserve ->
+                changeRgb(index, value, source, preserve)
+            }
+            rgbControls += control
+            container.addView(control.container)
+        }
+        return container
+    }
+
+    private fun buildPaletteContent(): LinearLayout {
+        val container = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        container.addView(Ui.text(context, "Custom palette", 16, Ui.TEXT, true))
+        container.addView(Ui.caption(context, "Tap a color to select it; add or remove custom colors below."))
+        customPaletteGrid = paletteGrid()
+        container.addView(customPaletteGrid)
+        val actions = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+        val addButton = Ui.button(context, "Add current", primary = true) {
+            if (!paletteStore.add(model.color)) {
+                Toast.makeText(context, "Color is already saved or the palette is full", Toast.LENGTH_SHORT).show()
+            }
+            renderPalettes()
+        }
+        addButton.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            rightMargin = dp(4)
+        }
+        actions.addView(addButton)
+        removeCustomButton = Ui.button(context, "Remove") {
+            if (!paletteStore.remove(model.color)) {
+                Toast.makeText(context, "Select a custom color first", Toast.LENGTH_SHORT).show()
+            }
+            renderPalettes()
+        }
+        removeCustomButton.contentDescription = "Remove selected custom color"
+        removeCustomButton.layoutParams = LinearLayout.LayoutParams(
+            0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
+        )
+        actions.addView(removeCustomButton)
+        container.addView(actions)
+        container.addView(Ui.space(context, 14))
+        val recentHeader = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        recentHeader.addView(Ui.text(context, "Recent colors", 16, Ui.TEXT, true))
+        clearRecentButton = Ui.button(context, "Clear") {
+            paletteStore.clearRecent()
+            renderPalettes()
+        }
+        recentHeader.addView(Ui.horizontalSpace(context, 8))
+        recentHeader.addView(clearRecentButton)
+        container.addView(recentHeader)
+        recentPaletteGrid = paletteGrid()
+        container.addView(recentPaletteGrid)
+        return container
+    }
+
+    private fun buildOpacityControls(): LinearLayout {
+        val container = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        opacityNumbers = ChannelControl(
+            "Opacity", 255, model.alpha,
+            onValueChanged = { value, source, preserve -> changeOpacity(value, source, preserve) },
+            labelWidthDp = 60, showSlider = false
+        )
+        container.addView(opacityNumbers.container)
+        container.addView(Ui.caption(context, "Opacity with transparency checkerboard"))
+        opacitySlider = OpacitySliderView(context)
+        opacitySlider.layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(48)
+        )
+        opacitySlider.onOpacityChanged = { value -> changeOpacity(value, opacitySlider, false) }
+        container.addView(opacitySlider)
+        return container
+    }
+
+    private fun paletteGrid(): GridLayout = GridLayout(context).apply {
+        val metrics = resources.displayMetrics
+        columnCount = if (metrics.widthPixels / metrics.density >= 420f) 6 else 4
+        setPadding(0, dp(4), 0, dp(4))
+    }
+
+    private fun selectTab(tab: PickerTab) {
+        activeTab = tab
+        if (::hsbContent.isInitialized) hsbContent.visibility = if (tab == PickerTab.HSB) View.VISIBLE else View.GONE
+        if (::rgbContent.isInitialized) rgbContent.visibility = if (tab == PickerTab.RGB) View.VISIBLE else View.GONE
+        if (::paletteContent.isInitialized) paletteContent.visibility = if (tab == PickerTab.PALETTE) View.VISIBLE else View.GONE
+        for ((type, button) in tabButtons) {
+            val selected = type == tab
+            button.background = Ui.rounded(if (selected) Ui.ACCENT_DARK else Ui.SURFACE_ALT, 10, context)
+            button.setTextColor(if (selected) Color.WHITE else Ui.TEXT)
+        }
+        if (tab == PickerTab.PALETTE && ::customPaletteGrid.isInitialized) {
+            if (palettesDirty) renderPalettes() else updatePaletteSelection()
+        }
+    }
+
+    private fun changeHsv(index: Int, value: Int, source: Any?, preserveSource: Boolean) {
+        if (updating) return
+        when (index) {
+            0 -> model.setHue(value.toFloat())
+            1 -> model.setSaturation(value / 100f)
+            2 -> model.setValue(value / 100f)
+        }
+        syncControls(source, preserveSource)
+    }
+
+    private fun changeRgb(index: Int, value: Int, source: Any?, preserveSource: Boolean) {
+        if (updating) return
+        val red = if (index == 0) value else ColorMath.red(model.color)
+        val green = if (index == 1) value else ColorMath.green(model.color)
+        val blue = if (index == 2) value else ColorMath.blue(model.color)
+        model.setRgb(red, green, blue, model.alpha, preserveHue = true)
+        syncControls(source, preserveSource)
+    }
+
+    private fun changeOpacity(value: Int, source: Any?, preserveSource: Boolean) {
+        if (updating) return
+        model.setAlpha(value)
+        syncControls(source, preserveSource)
+    }
+
+    private fun selectColor(color: Int, source: Any?) {
+        if (updating) return
+        model.setColor(color, preserveHue = true)
+        syncControls(source)
+    }
+
+    private fun channelValue(index: Int): Int = when (index) {
+        0 -> ColorMath.red(model.color)
+        1 -> ColorMath.green(model.color)
+        else -> ColorMath.blue(model.color)
+    }
+
+    private fun hsvValue(index: Int): Int = when (index) {
+        0 -> Math.round(model.hue).coerceIn(0, 360)
+        1 -> Math.round(model.saturation * 100f).coerceIn(0, 100)
+        else -> Math.round(model.value * 100f).coerceIn(0, 100)
+    }
+
+    /**
+     * Updates every control from the model. The editor which originated an edit keeps
+     * its text while focused; all other editors are normalized to the new value.
+     */
+    private fun syncControls(source: Any? = null, preserveSource: Boolean = false) {
         updating = true
-        wheel.setColor(currentColor)
-        hexInput.setText(hex(currentColor))
-        redInput.setText(Color.red(currentColor).toString())
-        greenInput.setText(Color.green(currentColor).toString())
-        blueInput.setText(Color.blue(currentColor).toString())
-        alphaInput.setText(Color.alpha(currentColor).toString())
-        updating = false
+        try {
+            val hueValue = hsvValue(0)
+            val saturationPercent = hsvValue(1)
+            val valuePercent = hsvValue(2)
+            wheel.setHue(model.hue)
+            saturationValue.setSelection(model.hue, model.saturation, model.value)
+            if (describedHue != hueValue) {
+                wheel.contentDescription = "Hue $hueValue degrees"
+                describedHue = hueValue
+            }
+            if (describedSaturation != saturationPercent || describedValue != valuePercent) {
+                saturationValue.contentDescription =
+                    "Saturation $saturationPercent percent, value $valuePercent percent"
+                describedSaturation = saturationPercent
+                describedValue = valuePercent
+            }
+            if (currentPreview.color != model.color) {
+                currentPreview.setColor(model.color)
+                currentPreview.contentDescription = "Current color ${hex(model.color)}"
+            }
+
+            val preserveHex = preserveSource && source === hexInput && hexInput.hasFocus()
+            if (!preserveHex) {
+                val formattedHex = hex(model.color)
+                if (hexInput.text.toString() != formattedHex) hexInput.setText(formattedHex)
+                hexInput.error = null
+                hexDirty = false
+            }
+            for (index in rgbControls.indices) {
+                val control = rgbControls[index]
+                control.setValue(channelValue(index), preserveSource && source === control)
+            }
+            for (index in hsvControls.indices) {
+                val control = hsvControls[index]
+                control.setValue(hsvValue(index), preserveSource && source === control)
+            }
+            opacityNumbers.setValue(model.alpha, preserveSource && source === opacityNumbers)
+            opacitySlider.setValues(model.color, model.alpha)
+            if (describedAlpha != model.alpha) {
+                opacitySlider.contentDescription = "Opacity ${model.alpha} of 255"
+                describedAlpha = model.alpha
+            }
+            if (activeTab == PickerTab.PALETTE) updatePaletteSelection()
+        } finally {
+            updating = false
+        }
     }
 
-    private fun applyInput(): Boolean {
-        val parsed = when (inputSource) {
-            "hex" -> parseHex(hexInput.text.toString())
-            "rgb" -> parseRgb()
-            else -> currentColor
-        } ?: run {
-            hexInput.error = "Enter #RRGGBB or #AARRGGBB"
-            return false
+    private fun applyInputs(): Boolean {
+        var valid = true
+        for (control in rgbControls + hsvControls + opacityNumbers) {
+            if (control.validate() == null) valid = false
         }
-        currentColor = parsed
+        val parsed = ColorMath.parseHex(hexInput.text.toString())
+        if (parsed == null) {
+            hexInput.error = "Enter #RRGGBB or #AARRGGBB"
+            valid = false
+        } else {
+            hexInput.error = null
+            if (hexDirty && parsed != model.color) model.setColor(parsed, preserveHue = true)
+        }
+        if (!valid) return false
+        syncControls()
         return true
     }
 
-    private fun parseRgb(): Int? {
-        val values = listOf(redInput, greenInput, blueInput, alphaInput).map { it.text.toString().toIntOrNull() }
-        if (values.any { value -> value == null || value < 0 || value > 255 }) {
-            redInput.error = "Use values from 0 to 255"
-            return null
-        }
-        return Color.argb(values[3]!!, values[0]!!, values[1]!!, values[2]!!)
+    private fun renderPalettes() {
+        if (!::customPaletteGrid.isInitialized || !::recentPaletteGrid.isInitialized) return
+        savedCustomColors = paletteStore.colors()
+        recentColors = paletteStore.recentColors()
+        renderPaletteGrid(customPaletteGrid, (DEFAULT_COLORS + savedCustomColors).distinct(), customEntries)
+        renderPaletteGrid(recentPaletteGrid, recentColors, recentEntries)
+        palettesDirty = false
+        updatePaletteSelection()
     }
 
-    private fun swatch(color: Int): View = View(context).apply {
-        val side = Ui.dp(context, 34)
-        layoutParams = LinearLayout.LayoutParams(side, side).apply {
-            rightMargin = Ui.dp(context, 7)
+    private fun renderPaletteGrid(grid: GridLayout, colors: List<Int>, entries: ArrayList<PaletteEntry>) {
+        grid.removeAllViews()
+        entries.clear()
+        if (colors.isEmpty()) {
+            grid.addView(Ui.caption(context, "No colors yet. Apply a color to add it to recent colors."))
+            return
         }
-        background = Ui.rounded(color, 9f, context)
-        setOnClickListener {
-            currentColor = color
-            inputSource = "wheel"
-            updateFields()
+        for (color in colors) {
+            val swatch = ColorSwatchView(context)
+            val side = dp(42)
+            swatch.layoutParams = GridLayout.LayoutParams().apply {
+                width = side
+                height = side
+                setMargins(0, 0, dp(6), dp(6))
+            }
+            swatch.setColor(color)
+            swatch.setSelectedState(color == model.color)
+            swatch.contentDescription = ColorMath.hex(color)
+            swatch.isFocusable = true
+            swatch.setOnClickListener { selectColor(color, swatch) }
+            grid.addView(swatch)
+            entries += PaletteEntry(swatch, color)
         }
     }
 
-    private fun hex(color: Int): String = String.format(Locale.US, "#%08X", color)
+    private fun updatePaletteSelection() {
+        if (!::removeCustomButton.isInitialized) return
+        updatePaletteEntries(customEntries)
+        updatePaletteEntries(recentEntries)
+        removeCustomButton.isEnabled = savedCustomColors.contains(model.color)
+        removeCustomButton.alpha = if (removeCustomButton.isEnabled) 1f else 0.45f
+        if (::clearRecentButton.isInitialized) {
+            clearRecentButton.isEnabled = recentColors.isNotEmpty()
+            clearRecentButton.alpha = if (clearRecentButton.isEnabled) 1f else 0.45f
+        }
+    }
 
-    private fun parseHex(value: String): Int? {
-        val digits = value.trim().removePrefix("#")
-        if (digits.length != 6 && digits.length != 8) return null
-        val parsed = digits.toLongOrNull(16) ?: return null
-        return if (digits.length == 6) (0xff000000L or parsed).toInt() else parsed.toInt()
+    private fun updatePaletteEntries(entries: List<PaletteEntry>) {
+        for (entry in entries) entry.view.setSelectedState(entry.color == model.color)
+    }
+
+    private fun textInput(hint: String, value: String): EditText = EditText(context).apply {
+        this.hint = hint
+        setText(value)
+        inputType = InputType.TYPE_CLASS_TEXT
+        setSingleLine(true)
+        setTextColor(Ui.TEXT)
+        setHintTextColor(Ui.MUTED)
+        background = Ui.rounded(Ui.SURFACE_ALT, 10, context)
+        setPadding(dp(12), dp(10), dp(12), dp(10))
+        textSize = 15f
+    }
+
+    private fun dp(value: Int): Int = Ui.dp(context, value)
+
+    private fun hex(color: Int): String {
+        if (hexCacheColor != color) {
+            hexCacheColor = color
+            hexCacheValue = ColorMath.hex(color)
+        }
+        return hexCacheValue
+    }
+
+    /** A native slider with an editable number and working +/- buttons. */
+    private inner class ChannelControl(
+        label: String,
+        private val maximum: Int,
+        initialValue: Int,
+        labelWidthDp: Int = 28,
+        showSlider: Boolean = true,
+        private val onValueChanged: (Int, ChannelControl, Boolean) -> Unit
+    ) {
+        val container = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(2), 0, dp(2))
+        }
+        private var internalUpdate = false
+        private var currentValue = initialValue.coerceIn(0, maximum)
+        private val seek: SeekBar? = if (showSlider) SeekBar(context).apply {
+            max = maximum
+            setProgressTintList(ColorStateList.valueOf(Ui.ACCENT))
+            setThumbTintList(ColorStateList.valueOf(Ui.ACCENT))
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    if (fromUser && !internalUpdate) {
+                        onValueChanged(progress, this@ChannelControl, false)
+                    }
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+            })
+        } else null
+        private val valueInput: EditText = EditText(context).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setSingleLine(true)
+            setSelectAllOnFocus(true)
+            gravity = Gravity.CENTER
+            setTextColor(Ui.TEXT)
+            setHintTextColor(Ui.MUTED)
+            background = Ui.rounded(Ui.SURFACE_ALT, 8, context)
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+            textSize = 14f
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                override fun afterTextChanged(s: Editable?) {
+                    if (internalUpdate) return
+                    val parsed = s?.toString()?.toIntOrNull()
+                    if (parsed != null && parsed in 0..maximum) {
+                        onValueChanged(parsed, this@ChannelControl, true)
+                    }
+                }
+            })
+            setOnFocusChangeListener { _, hasFocus ->
+                if (hasFocus || internalUpdate) return@setOnFocusChangeListener
+                val parsed = this@apply.text.toString().toIntOrNull()
+                if (parsed != null && parsed in 0..maximum) {
+                    onValueChanged(parsed, this@ChannelControl, false)
+                } else {
+                    setValue(currentValue, force = true)
+                }
+            }
+        }
+
+        init {
+            val row = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val labelView = Ui.text(context, label, 14, Ui.TEXT, true)
+            labelView.layoutParams = LinearLayout.LayoutParams(
+                dp(labelWidthDp), LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            row.addView(labelView)
+            row.addView(compactButton("−", "Decrease $label") { changeBy(-1) })
+            valueInput.layoutParams = LinearLayout.LayoutParams(dp(56), dp(40)).apply {
+                leftMargin = dp(4)
+                rightMargin = dp(4)
+            }
+            row.addView(valueInput)
+            row.addView(compactButton("+", "Increase $label") { changeBy(1) })
+            container.addView(row)
+            if (showSlider) {
+                seek?.layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+                seek?.let { container.addView(it) }
+            }
+            setValue(initialValue)
+        }
+
+        fun setValue(newValue: Int, preserveEditor: Boolean = false, force: Boolean = false) {
+            val clamped = newValue.coerceIn(0, maximum)
+            currentValue = clamped
+            internalUpdate = true
+            try {
+                seek?.let { if (it.progress != clamped) it.progress = clamped }
+                val text = clamped.toString()
+                val preserve = preserveEditor && valueInput.hasFocus() && !force
+                if (!preserve && valueInput.text.toString() != text) valueInput.setText(text)
+                if (!preserve) valueInput.error = null
+            } finally {
+                internalUpdate = false
+            }
+        }
+
+        fun validate(): Int? {
+            val parsed = valueInput.text.toString().toIntOrNull()
+            if (parsed == null || parsed !in 0..maximum) {
+                valueInput.error = "Use 0 to $maximum"
+                return null
+            }
+            valueInput.error = null
+            return parsed
+        }
+
+        private fun changeBy(delta: Int) {
+            val next = (currentValue + delta).coerceIn(0, maximum)
+            setValue(next, force = true)
+            onValueChanged(next, this@ChannelControl, false)
+        }
+
+        private fun compactButton(label: String, description: String, action: () -> Unit): Button =
+            Ui.button(context, label, onClick = action).apply {
+                contentDescription = description
+                layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+                minHeight = dp(40)
+                setPadding(0, 0, 0, 0)
+                textSize = 18f
+            }
+    }
+
+    companion object {
+        private val DEFAULT_COLORS = listOf(
+            Color.WHITE, Color.BLACK, Color.rgb(255, 82, 82), Color.rgb(255, 193, 7),
+            Color.rgb(76, 175, 80), Color.rgb(33, 150, 243), Color.rgb(156, 39, 176),
+            Ui.ACCENT, Ui.CYAN
+        )
     }
 }
