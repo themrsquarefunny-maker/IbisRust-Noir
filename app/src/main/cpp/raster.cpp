@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <vector>
 
 namespace ibis {
@@ -33,6 +34,13 @@ inline uint32_t scaleChannel(uint32_t value, uint32_t numerator, uint32_t denomi
                                   denominator / 2) / denominator);
 }
 
+// The compositing hot path always divides by 255. Keeping it in 32-bit arithmetic
+// lets the compiler replace the division with a multiply-shift (a large win on
+// ARMv7, where 64-bit division is emulated in software).
+inline uint32_t scale255(uint32_t value, uint32_t numerator) {
+    return (value * numerator + 127u) / 255u;
+}
+
 inline uint32_t scalePixel(uint32_t pixel, uint32_t numerator, uint32_t denominator) {
     return (scaleChannel(alphaOf(pixel), numerator, denominator) << 24) |
            (scaleChannel(blueOf(pixel), numerator, denominator) << 16) |
@@ -40,25 +48,39 @@ inline uint32_t scalePixel(uint32_t pixel, uint32_t numerator, uint32_t denomina
            scaleChannel(redOf(pixel), numerator, denominator);
 }
 
+inline uint32_t scalePixel255(uint32_t pixel, uint32_t numerator) {
+    return (scale255(alphaOf(pixel), numerator) << 24) |
+           (scale255(blueOf(pixel), numerator) << 16) |
+           (scale255(greenOf(pixel), numerator) << 8) |
+           scale255(redOf(pixel), numerator);
+}
+
 inline uint32_t makeNative(uint32_t a, uint32_t r, uint32_t g, uint32_t b) {
     return (a << 24) | (b << 16) | (g << 8) | r;
 }
 
-inline float distanceToSegment(float px, float py, float x0, float y0,
-                               float x1, float y1) {
+inline void closestOnSegment(float px, float py, float x0, float y0, float x1, float y1,
+                             float& ox, float& oy, float& distance) {
     const float dx = x1 - x0;
     const float dy = y1 - y0;
     const float lengthSquared = dx * dx + dy * dy;
     if (lengthSquared <= 0.0001f) {
-        const float ox = px - x0;
-        const float oy = py - y0;
-        return std::sqrt(ox * ox + oy * oy);
+        ox = px - x0;
+        oy = py - y0;
+    } else {
+        float t = ((px - x0) * dx + (py - y0) * dy) / lengthSquared;
+        t = std::max(0.0f, std::min(1.0f, t));
+        ox = px - (x0 + t * dx);
+        oy = py - (y0 + t * dy);
     }
-    float t = ((px - x0) * dx + (py - y0) * dy) / lengthSquared;
-    t = std::max(0.0f, std::min(1.0f, t));
-    const float ox = px - (x0 + t * dx);
-    const float oy = py - (y0 + t * dy);
-    return std::sqrt(ox * ox + oy * oy);
+    distance = std::sqrt(ox * ox + oy * oy);
+}
+
+inline float distanceToSegment(float px, float py, float x0, float y0,
+                               float x1, float y1) {
+    float ox = 0.0f, oy = 0.0f, distance = 0.0f;
+    closestOnSegment(px, py, x0, y0, x1, y1, ox, oy, distance);
+    return distance;
 }
 
 inline void setMaskCoverage(Image& mask, int x, int y, int coverage) {
@@ -93,11 +115,59 @@ inline int maskAlphaAt(const AlphaImage& mask, int x, int y) {
     return mask.pixels[static_cast<size_t>(y) * mask.stride + x];
 }
 
-inline int segmentCoverage(float distance, float radius, int tool) {
-    if (tool == TOOL_PENCIL) return distance <= radius ? 255 : 0;
-    const float softness = tool == TOOL_BRUSH || tool == TOOL_ERASER ? 1.25f : 0.75f;
+inline int coverageFromDistance(float distance, float radius, float softness) {
+    if (softness <= 0.0f) return distance <= radius ? 255 : 0;
     const float value = (radius + softness * 0.5f - distance) * (255.0f / softness);
     return static_cast<int>(std::max(0.0f, std::min(255.0f, value)));
+}
+
+// Deterministic grain so a charcoal stroke renders identically every frame.
+inline uint32_t grainHash(int x, int y) {
+    uint32_t h = static_cast<uint32_t>(x) * 374761393u + static_cast<uint32_t>(y) * 668265263u;
+    h = (h ^ (h >> 13)) * 1274126177u;
+    return h ^ (h >> 16);
+}
+
+inline int segmentCoverage(int x, int y, float ox, float oy, float distance,
+                           float radius, int tool) {
+    if (tool == TOOL_PENCIL) return distance <= radius ? 255 : 0;
+    if (tool == TOOL_MARKER) {
+        // 45-degree chisel nib: flat square profile in rotated nib space.
+        const float u = (ox + oy) * 0.70710678f;
+        const float v = (oy - ox) * 0.70710678f;
+        return coverageFromDistance(std::max(std::fabs(u), std::fabs(v)), radius, 0.9f);
+    }
+    if (tool == TOOL_CALLIGRAPHY) {
+        // 45-degree broad-edge nib: wide along the nib, thin across it.
+        const float u = (ox + oy) * 0.70710678f;
+        const float v = (oy - ox) * 0.70710678f;
+        const float d = std::sqrt(u * u + (v / 0.32f) * (v / 0.32f));
+        return coverageFromDistance(d, radius, 0.7f);
+    }
+    if (tool == TOOL_AIRBRUSH) {
+        const float softness = std::max(2.0f, radius * 0.85f);
+        const float t = 1.0f - distance / (radius + softness);
+        if (t <= 0.0f) return 0;
+        return static_cast<int>(std::min(255.0f, 255.0f * t * t));
+    }
+    if (tool == TOOL_CHARCOAL) {
+        const int base = coverageFromDistance(distance, radius, 1.0f);
+        const uint32_t hash = grainHash(x, y);
+        const float grain = 0.55f + 0.45f * static_cast<float>(hash & 255u) / 255.0f;
+        const float speckle = (hash & 31u) == 0 ? 0.35f : 1.0f;
+        return static_cast<int>(base * grain * speckle);
+    }
+    const float softness = tool == TOOL_BRUSH || tool == TOOL_ERASER ? 1.25f : 0.75f;
+    return coverageFromDistance(distance, radius, softness);
+}
+
+// Conservative outer bound for any non-zero coverage of the given tool.
+inline float brushReach(float radius, int tool) {
+    if (tool == TOOL_MARKER || tool == TOOL_CALLIGRAPHY) return radius * 1.45f + 1.0f;
+    if (tool == TOOL_AIRBRUSH) return radius + std::max(2.0f, radius * 0.85f) + 1.0f;
+    if (tool == TOOL_PENCIL) return radius + 1.0f;
+    const float softness = tool == TOOL_BRUSH || tool == TOOL_ERASER ? 1.25f : 0.75f;
+    return radius + softness + 1.0f;
 }
 
 // Visit only the narrow capsule around a long segment. Unlike stamp approximation,
@@ -107,11 +177,8 @@ template <typename Mask>
 void drawLongSegmentExactImpl(Mask& mask, float x0, float y0, float x1, float y1,
                               float size, int tool, const Rect& bounds) {
     const float radius = std::max(0.5f, size * 0.5f);
-    const float softness = tool == TOOL_PENCIL ? 0.0f :
-        (tool == TOOL_BRUSH || tool == TOOL_ERASER ? 1.25f : 0.75f);
-    // The extra reach is intentional: it is a conservative candidate bound, while
-    // segmentCoverage below remains the exact final coverage calculation.
-    const float reach = radius + softness;
+    // Conservative candidate bound; segmentCoverage remains the exact final value.
+    const float reach = brushReach(radius, tool);
     const float dx = x1 - x0;
     const float dy = y1 - y0;
     const float length = std::sqrt(dx * dx + dy * dy);
@@ -158,11 +225,13 @@ void drawLongSegmentExactImpl(Mask& mask, float x0, float y0, float x1, float y1
         const int minorEnd = minorMax >= minorLimit - 1.0f ? minorLimit - 1 :
             static_cast<int>(std::ceil(minorMax));
         for (int minor = std::max(0, minorStart); minor <= minorEnd; ++minor) {
-            const float x = alongX ? majorCenter : minor + 0.5f;
-            const float y = alongX ? minor + 0.5f : majorCenter;
-            const float distance = distanceToSegment(x, y, x0, y0, x1, y1);
-            if (alongX) setMaskCoverage(mask, major, minor, segmentCoverage(distance, radius, tool));
-            else setMaskCoverage(mask, minor, major, segmentCoverage(distance, radius, tool));
+            const int px = alongX ? major : minor;
+            const int py = alongX ? minor : major;
+            const float x = px + 0.5f;
+            const float y = py + 0.5f;
+            float ox = 0.0f, oy = 0.0f, distance = 0.0f;
+            closestOnSegment(x, y, x0, y0, x1, y1, ox, oy, distance);
+            setMaskCoverage(mask, px, py, segmentCoverage(px, py, ox, oy, distance, radius, tool));
         }
     }
 }
@@ -190,8 +259,7 @@ uint32_t argbToNative(uint32_t color) {
     const uint32_t g = (color >> 8) & 0xffu;
     const uint32_t b = color & 0xffu;
     if (a == 0) return 0;
-    return makeNative(a, scaleChannel(r, a, 255), scaleChannel(g, a, 255),
-                      scaleChannel(b, a, 255));
+    return makeNative(a, scale255(r, a), scale255(g, a), scale255(b, a));
 }
 
 uint32_t nativeToArgb(uint32_t pixel) {
@@ -210,24 +278,26 @@ uint32_t nativeToArgb(uint32_t pixel) {
 
 uint32_t blendNative(uint32_t destination, uint32_t source, int opacity) {
     const uint32_t opacityByte = static_cast<uint32_t>(std::max(0, std::min(255, opacity)));
-    const uint32_t sa = scaleChannel(alphaOf(source), opacityByte, 255);
+    if (opacityByte == 0 || source == 0) return destination;
+    const uint32_t sa = scale255(alphaOf(source), opacityByte);
     if (sa == 0) return destination;
-    const uint32_t sr = scaleChannel(redOf(source), opacityByte, 255);
-    const uint32_t sg = scaleChannel(greenOf(source), opacityByte, 255);
-    const uint32_t sb = scaleChannel(blueOf(source), opacityByte, 255);
+    if (sa == 255) return source;
+    const uint32_t sr = scale255(redOf(source), opacityByte);
+    const uint32_t sg = scale255(greenOf(source), opacityByte);
+    const uint32_t sb = scale255(blueOf(source), opacityByte);
     const uint32_t da = alphaOf(destination);
     const uint32_t inverse = 255 - sa;
-    const uint32_t outA = sa + scaleChannel(da, inverse, 255);
+    const uint32_t outA = sa + scale255(da, inverse);
     if (outA == 0) return 0;
-    const uint32_t outR = std::min(outA, sr + scaleChannel(redOf(destination), inverse, 255));
-    const uint32_t outG = std::min(outA, sg + scaleChannel(greenOf(destination), inverse, 255));
-    const uint32_t outB = std::min(outA, sb + scaleChannel(blueOf(destination), inverse, 255));
+    const uint32_t outR = std::min(outA, sr + scale255(redOf(destination), inverse));
+    const uint32_t outG = std::min(outA, sg + scale255(greenOf(destination), inverse));
+    const uint32_t outB = std::min(outA, sb + scale255(blueOf(destination), inverse));
     return makeNative(outA, outR, outG, outB);
 }
 
 uint32_t eraseNative(uint32_t destination, int alpha) {
     const uint32_t keep = static_cast<uint32_t>(255 - std::max(0, std::min(255, alpha)));
-    return scalePixel(destination, keep, 255);
+    return scalePixel255(destination, keep);
 }
 
 void clearImage(Image& image) {
@@ -252,7 +322,7 @@ void drawMaskSegmentImpl(Mask& mask, float x0, float y0, float x1, float y1,
     if (!validMask(mask) || !std::isfinite(x0) || !std::isfinite(y0) ||
         !std::isfinite(x1) || !std::isfinite(y1) || !std::isfinite(size) || size <= 0.0f) return;
     const float radius = std::max(0.5f, size * 0.5f);
-    const float padding = radius + 2.0f;
+    const float padding = brushReach(radius, tool);
     const int left = std::max(0, static_cast<int>(std::floor(std::min(x0, x1) - padding)));
     const int top = std::max(0, static_cast<int>(std::floor(std::min(y0, y1) - padding)));
     const int right = std::min(mask.width - 1,
@@ -271,8 +341,9 @@ void drawMaskSegmentImpl(Mask& mask, float x0, float y0, float x1, float y1,
     }
     for (int y = top; y <= bottom; ++y) {
         for (int x = left; x <= right; ++x) {
-            const float distance = distanceToSegment(x + 0.5f, y + 0.5f, x0, y0, x1, y1);
-            setMaskCoverage(mask, x, y, segmentCoverage(distance, radius, tool));
+            float ox = 0.0f, oy = 0.0f, distance = 0.0f;
+            closestOnSegment(x + 0.5f, y + 0.5f, x0, y0, x1, y1, ox, oy, distance);
+            setMaskCoverage(mask, x, y, segmentCoverage(x, y, ox, oy, distance, radius, tool));
         }
     }
 }
@@ -382,7 +453,7 @@ bool compositeStrokeImpl(const Image& original, const Mask& mask, Image& target,
                 if (tool == TOOL_ERASER) {
                     result = eraseNative(base, effectiveAlpha);
                 } else {
-                    result = blendNative(base, scalePixel(source, effectiveAlpha, 255), 255);
+                    result = blendNative(base, scalePixel255(source, effectiveAlpha), 255);
                 }
             }
             target.pixels[offset] = result;
@@ -445,15 +516,41 @@ bool fillImage(Image& image, int x, int y, uint32_t colorArgb, int tolerance) {
     return true;
 }
 
-bool compositeImages(const Image* layers, const int* opacities, int layerCount,
-                     Image& output, uint32_t backgroundArgb, const Rect& area) {
-    if (!validImage(output) || layerCount < 0 || (layerCount > 0 && layers == nullptr) ||
-        (layerCount > 0 && opacities == nullptr)) return false;
-    const Rect clipped = clipRect(output, area);
-    const uint32_t background = argbToNative(backgroundArgb);
-    for (int y = clipped.top; y < clipped.bottom; ++y) {
-        for (int x = clipped.left; x < clipped.right; ++x) {
-            output.pixels[static_cast<size_t>(y) * output.stridePixels + x] = background;
+namespace {
+
+// Shared compositing loop for full and overlay compositing. Optimizations for
+// multi-layer editing:
+//   * Empty (alpha 0) source pixels skip blending entirely — most layers are sparse.
+//   * A fully opaque source at 100% opacity overwrites the destination directly.
+//   * Once every pixel of a row is opaque, lower layers cannot change that row,
+//     so the remaining layers skip it completely.
+bool compositeLayersImpl(const Image* layers, const int* opacities, int layerCount,
+                         Image& output, const Rect& clipped) {
+    const int areaWidth = clipped.right - clipped.left;
+    const int areaHeight = clipped.bottom - clipped.top;
+    // For each row, find the topmost 100%-opaque layer that covers every pixel
+    // of that row. Nothing below it can affect the final result, so those
+    // layers are skipped entirely for that row.
+    std::vector<int> opaqueFrom;
+    if (layerCount > 1 && areaWidth > 0 && areaHeight > 0) {
+        opaqueFrom.assign(static_cast<size_t>(areaHeight), -1);
+        for (int i = 0; i < layerCount; ++i) {
+            const Image& layer = layers[i];
+            if (!validImage(layer) || layer.width != output.width || layer.height != output.height) return false;
+            if (opacities[i] != 255) continue;
+            for (int y = clipped.top; y < clipped.bottom; ++y) {
+                int& start = opaqueFrom[static_cast<size_t>(y - clipped.top)];
+                if (start >= i) continue;
+                size_t offset = static_cast<size_t>(y) * layer.stridePixels + clipped.left;
+                bool allOpaque = true;
+                for (int x = clipped.left; x < clipped.right; ++x, ++offset) {
+                    if (alphaOf(layer.pixels[offset]) != 255u) {
+                        allOpaque = false;
+                        break;
+                    }
+                }
+                if (allOpaque) start = i;
+            }
         }
     }
     for (int layerIndex = 0; layerIndex < layerCount; ++layerIndex) {
@@ -462,15 +559,51 @@ bool compositeImages(const Image* layers, const int* opacities, int layerCount,
         const int opacity = std::max(0, std::min(255, opacities[layerIndex]));
         if (opacity == 0) continue;
         for (int y = clipped.top; y < clipped.bottom; ++y) {
-            for (int x = clipped.left; x < clipped.right; ++x) {
-                const size_t outputOffset = static_cast<size_t>(y) * output.stridePixels + x;
-                const size_t layerOffset = static_cast<size_t>(y) * layer.stridePixels + x;
-                output.pixels[outputOffset] = blendNative(output.pixels[outputOffset],
-                                                          layer.pixels[layerOffset], opacity);
+            const int opaqueLayer = opaqueFrom.empty() ? -1 :
+                opaqueFrom[static_cast<size_t>(y - clipped.top)];
+            if (opaqueLayer > layerIndex) continue;
+            size_t outputOffset = static_cast<size_t>(y) * output.stridePixels + clipped.left;
+            size_t layerOffset = static_cast<size_t>(y) * layer.stridePixels + clipped.left;
+            if (opaqueLayer == layerIndex) {
+                std::memcpy(output.pixels + outputOffset, layer.pixels + layerOffset,
+                            static_cast<size_t>(areaWidth) * sizeof(uint32_t));
+                continue;
+            }
+            for (int x = clipped.left; x < clipped.right; ++x, ++outputOffset, ++layerOffset) {
+                const uint32_t src = layer.pixels[layerOffset];
+                if (src == 0) continue;
+                if (opacity == 255 && alphaOf(src) == 255u) {
+                    output.pixels[outputOffset] = src;
+                } else {
+                    output.pixels[outputOffset] = blendNative(output.pixels[outputOffset], src, opacity);
+                }
             }
         }
     }
     return true;
+}
+
+}  // namespace
+
+bool compositeImages(const Image* layers, const int* opacities, int layerCount,
+                     Image& output, uint32_t backgroundArgb, const Rect& area) {
+    if (!validImage(output) || layerCount < 0 || (layerCount > 0 && layers == nullptr) ||
+        (layerCount > 0 && opacities == nullptr)) return false;
+    const Rect clipped = clipRect(output, area);
+    const uint32_t background = argbToNative(backgroundArgb);
+    for (int y = clipped.top; y < clipped.bottom; ++y) {
+        std::fill(output.pixels + static_cast<size_t>(y) * output.stridePixels + clipped.left,
+                  output.pixels + static_cast<size_t>(y) * output.stridePixels + clipped.right,
+                  background);
+    }
+    return compositeLayersImpl(layers, opacities, layerCount, output, clipped);
+}
+
+bool compositeImagesOver(const Image* layers, const int* opacities, int layerCount,
+                         Image& output, const Rect& area) {
+    if (!validImage(output) || layerCount < 0 || (layerCount > 0 && layers == nullptr) ||
+        (layerCount > 0 && opacities == nullptr)) return false;
+    return compositeLayersImpl(layers, opacities, layerCount, output, clipRect(output, area));
 }
 
 uint32_t imagePixel(const Image& image, int x, int y) {

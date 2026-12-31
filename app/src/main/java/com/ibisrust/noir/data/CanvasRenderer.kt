@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Rect
 import android.util.Log
 import com.ibisrust.noir.model.EditorState
 
@@ -11,10 +12,25 @@ import com.ibisrust.noir.model.EditorState
 object CanvasRenderer {
     private const val TAG = "IbisRustRenderer"
 
+    private class VisibleLayer(val bitmap: Bitmap, val opacity: Int, val index: Int)
+
     private class RenderCache {
         var state: EditorState? = null
-        var bitmaps: Array<Bitmap> = emptyArray()
-        var opacities = IntArray(0)
+        var layers: List<VisibleLayer> = emptyList()
+
+        // Flattened composite of the unchanged layers below the selected layer.
+        // While drawing on a layer, its bitmap is replaced on every frame, but
+        // the layers underneath stay shared by reference with previous states,
+        // so this base can be reused instead of re-blending all layers per move.
+        var prefixBitmap: Bitmap? = null
+        var prefixBitmaps: Array<Bitmap> = emptyArray()
+        var prefixOpacities = IntArray(0)
+        var prefixCount = 0
+        var prefixBackground = 0
+        var prefixWidth = 0
+        var prefixHeight = 0
+        var prefixArgs: Array<Bitmap> = emptyArray()
+        val opaqueArg = intArrayOf(255)
     }
 
     // A stroke keeps the same working state while its mask changes. Thread-local
@@ -40,42 +56,171 @@ object CanvasRenderer {
         state: EditorState,
         output: Bitmap,
         background: Int,
-        area: android.graphics.Rect = android.graphics.Rect(0, 0, state.width, state.height)
+        area: Rect = Rect(0, 0, state.width, state.height)
     ): Boolean {
         if (output.width != state.width || output.height != state.height || output.isRecycled) return false
         val cache = caches.get() ?: RenderCache().also { caches.set(it) }
         if (cache.state !== state) {
-            val visible = state.layers.filter { it.visible && it.opacity > 0 }
-            cache.bitmaps = visible.map { it.bitmap }.toTypedArray()
-            cache.opacities = IntArray(visible.size) { visible[it].opacity }
+            cache.layers = state.layers.mapIndexedNotNull { index, layer ->
+                if (layer.visible && layer.opacity > 0) VisibleLayer(layer.bitmap, layer.opacity, index) else null
+            }
             cache.state = state
         }
-        if (NativeBridge.isLoaded) {
-            try {
-                if (NativeBridge.composite(
-                        cache.bitmaps, cache.opacities, output, background,
-                        area.left, area.top, area.right, area.bottom
-                    )
-                ) return true
-            } catch (error: UnsatisfiedLinkError) {
-                Log.w(TAG, "Native renderer unavailable; using framework renderer", error)
-            } catch (error: RuntimeException) {
-                Log.w(TAG, "Native composition failed; using framework renderer", error)
-            }
+        val fullArea = area.left <= 0 && area.top <= 0 &&
+            area.right >= state.width && area.bottom >= state.height
+        // Full-canvas renders happen once per commit/export; the prefix cache pays
+        // off on repeated dirty-rectangle frames during a stroke.
+        if (fullArea) {
+            return compositeAll(cache.layers, output, background, area)
         }
-        return renderWithFramework(state, output, background)
+
+        val prefixCount = cache.layers.count { it.index < state.selectedLayer }
+        if (!ensurePrefix(cache, state, background, prefixCount)) {
+            return compositeAll(cache.layers, output, background, area)
+        }
+
+        // Copy only the dirty area from the cached base, then blend the layers
+        // above it (usually just the single layer being edited).
+        val prefix = cache.prefixBitmap ?: return compositeAll(cache.layers, output, background, area)
+        if (!nativeComposite(cache.prefixArgs, cache.opaqueArg, output, Color.TRANSPARENT, area)) {
+            val canvas = Canvas(output)
+            canvas.save()
+            canvas.clipRect(area)
+            canvas.drawColor(Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
+            canvas.drawBitmap(prefix, area, area, null)
+            canvas.restore()
+        }
+        if (prefixCount >= cache.layers.size) return true
+        val remaining = cache.layers.subList(prefixCount, cache.layers.size)
+        return compositeRange(remaining, output, background, area, clear = false)
     }
 
-    private fun renderWithFramework(state: EditorState, output: Bitmap, background: Int): Boolean {
+    private fun ensurePrefix(cache: RenderCache, state: EditorState, background: Int, count: Int): Boolean {
+        val prefix = cache.prefixBitmap
+        val reusable = prefix != null && !prefix.isRecycled &&
+            cache.prefixWidth == state.width && cache.prefixHeight == state.height &&
+            cache.prefixBackground == background && cache.prefixCount == count &&
+            cache.prefixBitmaps.size == count && cache.prefixOpacities.size == count &&
+            (0 until count).all { index ->
+                cache.prefixBitmaps[index] === cache.layers[index].bitmap &&
+                    cache.prefixOpacities[index] == cache.layers[index].opacity
+            }
+        if (reusable) return true
+
+        val base = if (prefix != null && !prefix.isRecycled &&
+            prefix.width == state.width && prefix.height == state.height
+        ) {
+            prefix
+        } else {
+            prefix?.let { if (!it.isRecycled) it.recycle() }
+            try {
+                Bitmap.createBitmap(state.width, state.height, Bitmap.Config.ARGB_8888).also {
+                    cache.prefixBitmap = it
+                }
+            } catch (_: OutOfMemoryError) {
+                cache.prefixBitmap = null
+                return false
+            }
+        }
+        val slice = cache.layers.subList(0, count)
+        val fullArea = Rect(0, 0, state.width, state.height)
+        if (!compositeRange(slice, base, background, fullArea, clear = true)) return false
+        cache.prefixBitmaps = slice.map { it.bitmap }.toTypedArray()
+        cache.prefixOpacities = IntArray(count) { slice[it].opacity }
+        cache.prefixArgs = arrayOf(base)
+        cache.prefixCount = count
+        cache.prefixBackground = background
+        cache.prefixWidth = state.width
+        cache.prefixHeight = state.height
+        return true
+    }
+
+    private fun compositeAll(
+        layers: List<VisibleLayer>,
+        output: Bitmap,
+        background: Int,
+        area: Rect
+    ): Boolean = compositeRange(layers, output, background, area, clear = true)
+
+    private fun compositeRange(
+        layers: List<VisibleLayer>,
+        output: Bitmap,
+        background: Int,
+        area: Rect,
+        clear: Boolean
+    ): Boolean {
+        val bitmaps = Array(layers.size) { layers[it].bitmap }
+        val opacities = IntArray(layers.size) { layers[it].opacity }
+        val ok = if (clear) {
+            nativeComposite(bitmaps, opacities, output, background, area)
+        } else {
+            nativeCompositeOver(bitmaps, opacities, output, area)
+        }
+        if (ok) return true
+        return renderWithFramework(layers, output, background, area, clear)
+    }
+
+    private fun nativeComposite(
+        bitmaps: Array<Bitmap>,
+        opacities: IntArray,
+        output: Bitmap,
+        background: Int,
+        area: Rect
+    ): Boolean {
+        if (!NativeBridge.isLoaded) return false
         return try {
-            output.eraseColor(background)
+            NativeBridge.composite(
+                bitmaps, opacities, output, background,
+                area.left, area.top, area.right, area.bottom
+            )
+        } catch (error: UnsatisfiedLinkError) {
+            Log.w(TAG, "Native renderer unavailable; using framework renderer", error)
+            false
+        } catch (error: RuntimeException) {
+            Log.w(TAG, "Native composition failed; using framework renderer", error)
+            false
+        }
+    }
+
+    private fun nativeCompositeOver(
+        bitmaps: Array<Bitmap>,
+        opacities: IntArray,
+        output: Bitmap,
+        area: Rect
+    ): Boolean {
+        if (!NativeBridge.isLoaded) return false
+        return try {
+            NativeBridge.compositeOver(
+                bitmaps, opacities, output,
+                area.left, area.top, area.right, area.bottom
+            )
+        } catch (error: UnsatisfiedLinkError) {
+            Log.w(TAG, "Native renderer unavailable; using framework renderer", error)
+            false
+        } catch (error: RuntimeException) {
+            Log.w(TAG, "Native composition failed; using framework renderer", error)
+            false
+        }
+    }
+
+    private fun renderWithFramework(
+        layers: List<VisibleLayer>,
+        output: Bitmap,
+        background: Int,
+        area: Rect,
+        clear: Boolean
+    ): Boolean {
+        return try {
             val canvas = Canvas(output)
+            canvas.save()
+            canvas.clipRect(area)
+            if (clear) canvas.drawColor(background)
             val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-            for (layer in state.layers) {
-                if (!layer.visible || layer.opacity <= 0) continue
+            for (layer in layers) {
                 paint.alpha = layer.opacity
                 canvas.drawBitmap(layer.bitmap, 0f, 0f, paint)
             }
+            canvas.restore()
             true
         } catch (error: RuntimeException) {
             Log.e(TAG, "Framework composition failed", error)
@@ -107,7 +252,12 @@ object CanvasRenderer {
     fun clearCache() {
         val cache = caches.get() ?: RenderCache().also { caches.set(it) }
         cache.state = null
-        cache.bitmaps = emptyArray()
-        cache.opacities = IntArray(0)
+        cache.layers = emptyList()
+        cache.prefixBitmap?.let { if (!it.isRecycled) it.recycle() }
+        cache.prefixBitmap = null
+        cache.prefixBitmaps = emptyArray()
+        cache.prefixOpacities = IntArray(0)
+        cache.prefixArgs = emptyArray()
+        cache.prefixCount = 0
     }
 }

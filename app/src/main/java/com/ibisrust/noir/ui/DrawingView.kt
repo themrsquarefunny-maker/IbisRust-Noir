@@ -57,7 +57,9 @@ class DrawingView(
         val working: Bitmap,
         val mask: Bitmap,
         val workingState: EditorState,
-        val tool: Tool
+        val tool: Tool,
+        val toolId: Int,
+        val label: String
     ) {
         var startX = 0f
         var startY = 0f
@@ -81,6 +83,8 @@ class DrawingView(
     var shapeFilled: Boolean = false
         private set
     var tool: Tool = Tool.BRUSH
+        private set
+    var brushStyle: BrushStyle = BrushStyle.SOFT_ROUND
         private set
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -127,6 +131,12 @@ class DrawingView(
         cancelStroke()
         tool = value
         invalidate()
+    }
+
+    fun setBrushStyle(value: BrushStyle) {
+        if (brushStyle == value) return
+        cancelStroke()
+        brushStyle = value
     }
 
     fun setColor(value: Int) {
@@ -446,8 +456,10 @@ class DrawingView(
         }
         val layers = base.layers.toMutableList()
         layers[index] = base.layers[index].copy(bitmap = working)
+        val toolId = if (tool == Tool.BRUSH) brushStyle.nativeId else tool.nativeId
+        val label = if (tool == Tool.BRUSH) "${brushStyle.label} brush" else tool.label
         val current = StrokeSession(
-            base, index, original, working, mask, base.copy(layers = layers), tool
+            base, index, original, working, mask, base.copy(layers = layers), tool, toolId, label
         )
         current.startX = x
         current.startY = y
@@ -459,7 +471,7 @@ class DrawingView(
         if (current.tool == Tool.LINE || current.tool == Tool.RECTANGLE || current.tool == Tool.OVAL) {
             drawShape(current, x, y)
         } else {
-            if (!NativeBridge.drawMaskSegment(mask, x, y, x, y, brushSize, current.tool.nativeId)) {
+            if (!NativeBridge.drawMaskSegment(mask, x, y, x, y, brushSize, current.toolId)) {
                 discardSession(current)
                 onMessage("Could not start stroke")
                 return false
@@ -485,7 +497,7 @@ class DrawingView(
         val fromY = current.lastDrawY
         if (kotlin.math.abs(targetX - fromX) > 0.01f || kotlin.math.abs(targetY - fromY) > 0.01f) {
             if (!NativeBridge.drawMaskSegment(
-                    current.mask, fromX, fromY, targetX, targetY, brushSize, current.tool.nativeId
+                    current.mask, fromX, fromY, targetX, targetY, brushSize, current.toolId
                 )
             ) {
                 cancelStroke()
@@ -545,7 +557,7 @@ class DrawingView(
         current.dirty.setEmpty()
         if (!NativeBridge.compositeStroke(
                 current.original, current.mask, current.working, currentColor,
-                brushOpacity, current.tool.nativeId,
+                brushOpacity, current.toolId,
                 area.left, area.top, area.right, area.bottom
             ) || !renderArea(current.workingState, area)
         ) {
@@ -566,7 +578,7 @@ class DrawingView(
             ) {
                 if (!NativeBridge.drawMaskSegment(
                         current.mask, current.lastDrawX, current.lastDrawY,
-                        current.lastRawX, current.lastRawY, brushSize, current.tool.nativeId
+                        current.lastRawX, current.lastRawY, brushSize, current.toolId
                     )
                 ) {
                     cancelStroke()
@@ -583,7 +595,7 @@ class DrawingView(
         session = null
         current.mask.recycle()
         try {
-            document.commit(current.base, current.workingState, "${current.tool.label} stroke")
+            document.commit(current.base, current.workingState, "${current.label} stroke")
         } catch (error: RuntimeException) {
             val usedByDocument = document.state.layers.any { it.bitmap === current.working }
             if (!usedByDocument && !current.working.isRecycled) current.working.recycle()

@@ -27,6 +27,7 @@ import com.ibisrust.noir.data.ProjectStore
 import com.ibisrust.noir.data.SettingsStore
 import com.ibisrust.noir.model.EditorDocument
 import com.ibisrust.noir.model.EditorState
+import com.ibisrust.noir.ui.BrushStyle
 import com.ibisrust.noir.ui.CanvasDialogs
 import com.ibisrust.noir.ui.ColorPickerDialog
 import com.ibisrust.noir.ui.ColorSwatchView
@@ -90,11 +91,14 @@ class MainActivity : Activity() {
     private var layersButton: Button? = null
     private var shapeRailButton: Button? = null
     private var shapeRow: LinearLayout? = null
+    private var brushRow: HorizontalScrollView? = null
     private var toolHint: TextView? = null
     private val shapeSegments = HashMap<Tool, Button>()
+    private val brushSegments = HashMap<BrushStyle, Button>()
     private val toolButtons = HashMap<Tool, Button>()
     private val shapeTools = setOf(Tool.LINE, Tool.RECTANGLE, Tool.OVAL)
     private var currentTool = Tool.BRUSH
+    private var currentBrushStyle = BrushStyle.SOFT_ROUND
     private var lastShapeTool: Tool = Tool.LINE
     private var selectedColor = Color.WHITE
     private var brushSize = 12f
@@ -504,6 +508,7 @@ class MainActivity : Activity() {
             scheduleAutoSave()
         }
         drawing.setTool(currentTool)
+        drawing.setBrushStyle(currentBrushStyle)
         drawing.setColor(selectedColor)
         drawing.setBrushSize(brushSize)
         drawing.setBrushOpacity(brushOpacity)
@@ -584,6 +589,29 @@ class MainActivity : Activity() {
         shapeRowLayout.addView(filled)
         shapeRow = shapeRowLayout
         options.addView(shapeRowLayout)
+        options.addView(Ui.space(this, 6))
+
+        // Brush preset selector: only visible while the Brush tool is active.
+        val brushScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+        }
+        val brushRowLayout = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+        }
+        for (style in BrushStyle.values()) {
+            val segment = Ui.button(this, style.label, compact = true) {
+                currentBrushStyle = style
+                drawingView?.setBrushStyle(style)
+                updateToolButtons()
+            }
+            brushSegments[style] = segment
+            brushRowLayout.addView(segment)
+            brushRowLayout.addView(Ui.horizontalSpace(this, 6))
+        }
+        brushScroll.addView(brushRowLayout)
+        brushRow = brushScroll
+        options.addView(brushScroll)
         options.addView(Ui.space(this, 6))
 
         // One full-width row per parameter: label, slider, live value badge.
@@ -732,13 +760,22 @@ class MainActivity : Activity() {
             filled.isEnabled = applies
             filled.alpha = if (applies) 1f else 0.45f
         }
-        // Contextual selector + hint: only relevant while a Shape tool is active.
+        for ((style, segment) in brushSegments) {
+            val selected = currentTool == Tool.BRUSH && style == currentBrushStyle
+            segment.background = Ui.rounded(
+                if (selected) Ui.ACCENT_DARK else Ui.SURFACE_ALT, 10f, this
+            )
+            segment.setTextColor(if (selected) Color.WHITE else Ui.TEXT)
+            segment.typeface = if (selected) android.graphics.Typeface.DEFAULT_BOLD else android.graphics.Typeface.DEFAULT
+        }
+        // Contextual selectors + hint: only relevant for the active tool.
         shapeRow?.visibility = if (currentTool in shapeTools) View.VISIBLE else View.GONE
+        brushRow?.visibility = if (currentTool == Tool.BRUSH) View.VISIBLE else View.GONE
         toolHint?.text = toolHintText(currentTool)
     }
 
     private fun toolHintText(tool: Tool): String = when (tool) {
-        Tool.BRUSH -> "Brush: soft strokes. One finger draws; two fingers pan and zoom."
+        Tool.BRUSH -> "Brush (${currentBrushStyle.label}): ${currentBrushStyle.description}. Two fingers pan and zoom."
         Tool.PENCIL -> "Pencil: hard strokes. One finger draws; two fingers pan and zoom."
         Tool.ERASER -> "Eraser: remove pixels. One finger erases; two fingers pan and zoom."
         Tool.FILL -> "Fill: tap an area to flood it. A second finger cancels the gesture."
