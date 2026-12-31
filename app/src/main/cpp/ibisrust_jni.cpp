@@ -154,23 +154,24 @@ Java_com_ibisrust_noir_data_NativeBridge_fill(
     }
 }
 
-JNIEXPORT jboolean JNICALL
-Java_com_ibisrust_noir_data_NativeBridge_composite(
-        JNIEnv* env, jobject, jobjectArray layerObjects, jintArray opacityArray, jobject output,
-        jint background, jint left, jint top, jint right, jint bottom) {
-    if (layerObjects == nullptr || opacityArray == nullptr || output == nullptr) return JNI_FALSE;
+namespace {
+
+bool compositeLayerArray(JNIEnv* env, jobjectArray layerObjects, jintArray opacityArray,
+                         jobject output, jint left, jint top, jint right, jint bottom,
+                         bool clear, uint32_t background) {
+    if (layerObjects == nullptr || opacityArray == nullptr || output == nullptr) return false;
     const jsize layerCount = env->GetArrayLength(layerObjects);
     // The editor enforces this limit as well. Fixed storage avoids allocations and
     // keeps the number of JNI local references bounded on low-end devices.
-    if (layerCount > 32 || env->GetArrayLength(opacityArray) != layerCount) return JNI_FALSE;
+    if (layerCount > 32 || env->GetArrayLength(opacityArray) != layerCount) return false;
     jint* opacityValues = env->GetIntArrayElements(opacityArray, nullptr);
-    if (opacityValues == nullptr) return JNI_FALSE;
+    if (opacityValues == nullptr) return false;
 
     BitmapLock outputLock(env, output);
     ibis::Image outputImage = {};
     if (!outputLock.lock(outputImage)) {
         env->ReleaseIntArrayElements(opacityArray, opacityValues, JNI_ABORT);
-        return JNI_FALSE;
+        return false;
     }
 
     BitmapLock* locks[32] = {};
@@ -199,9 +200,14 @@ Java_com_ibisrust_noir_data_NativeBridge_composite(
 
     bool result = false;
     if (valid) {
-        result = ibis::compositeImages(layerCount == 0 ? nullptr : images, opacityValues,
-                                       layerCount, outputImage, colorValue(background),
-                                       rectValue(left, top, right, bottom));
+        const ibis::Rect area = rectValue(left, top, right, bottom);
+        if (clear) {
+            result = ibis::compositeImages(layerCount == 0 ? nullptr : images, opacityValues,
+                                           layerCount, outputImage, background, area);
+        } else {
+            result = ibis::compositeImagesOver(layerCount == 0 ? nullptr : images, opacityValues,
+                                               layerCount, outputImage, area);
+        }
     }
     for (jsize i = 0; i < layerCount; ++i) {
         if (locks[i] != nullptr) {
@@ -214,7 +220,26 @@ Java_com_ibisrust_noir_data_NativeBridge_composite(
         }
     }
     env->ReleaseIntArrayElements(opacityArray, opacityValues, JNI_ABORT);
-    return booleanResult(result);
+    return result;
+}
+
+}  // namespace
+
+JNIEXPORT jboolean JNICALL
+Java_com_ibisrust_noir_data_NativeBridge_composite(
+        JNIEnv* env, jobject, jobjectArray layerObjects, jintArray opacityArray, jobject output,
+        jint background, jint left, jint top, jint right, jint bottom) {
+    return booleanResult(compositeLayerArray(env, layerObjects, opacityArray, output,
+                                             left, top, right, bottom, true,
+                                             colorValue(background)));
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_ibisrust_noir_data_NativeBridge_compositeOver(
+        JNIEnv* env, jobject, jobjectArray layerObjects, jintArray opacityArray, jobject output,
+        jint left, jint top, jint right, jint bottom) {
+    return booleanResult(compositeLayerArray(env, layerObjects, opacityArray, output,
+                                             left, top, right, bottom, false, 0));
 }
 
 JNIEXPORT jint JNICALL

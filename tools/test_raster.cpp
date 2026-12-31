@@ -264,6 +264,172 @@ static void testCompositeAndClipping() {
     assert(ibis::imagePixel(output, -1, 0) == 0);
 }
 
+static uint32_t maskAlphaAt(const std::vector<uint32_t>& storage, int x, int y, int width) {
+    return (storage[y * width + x] >> 24) & 0xffu;
+}
+
+static void testBrushPresets() {
+    const int tools[] = {
+        ibis::TOOL_BRUSH, ibis::TOOL_PENCIL, ibis::TOOL_MARKER,
+        ibis::TOOL_AIRBRUSH, ibis::TOOL_CALLIGRAPHY, ibis::TOOL_CHARCOAL
+    };
+    const int size = 40;
+    for (int tool : tools) {
+        std::vector<uint32_t> storage(size * size, 0);
+        Image mask = imageOf(storage, size, size);
+        ibis::drawMaskSegment(mask, 20, 20, 20, 20, 20, tool);
+        assert(maskAlphaAt(storage, 20, 20, size) > 0);
+        assert(maskAlphaAt(storage, 0, 0, size) == 0);
+    }
+
+    // Marker has angled flat edges (a chisel/diamond profile): it reaches
+    // farther along the horizontal axis than a round tip of the same size.
+    std::vector<uint32_t> markerStorage(size * size, 0);
+    std::vector<uint32_t> roundStorage(size * size, 0);
+    Image markerMask = imageOf(markerStorage, size, size);
+    Image roundMask = imageOf(roundStorage, size, size);
+    ibis::drawMaskSegment(markerMask, 20, 20, 20, 20, 20, ibis::TOOL_MARKER);
+    ibis::drawMaskSegment(roundMask, 20, 20, 20, 20, 20, ibis::TOOL_BRUSH);
+    assert(maskAlphaAt(markerStorage, 30, 20, size) > maskAlphaAt(roundStorage, 30, 20, size));
+    assert(maskAlphaAt(roundStorage, 25, 20, size) > 0);
+
+    // Calligraphy is anisotropic: along the 45-degree nib it reaches farther
+    // than across it.
+    std::vector<uint32_t> calligraphyStorage(size * size, 0);
+    Image calligraphyMask = imageOf(calligraphyStorage, size, size);
+    ibis::drawMaskSegment(calligraphyMask, 20, 20, 20, 20, 20, ibis::TOOL_CALLIGRAPHY);
+    assert(maskAlphaAt(calligraphyStorage, 26, 26, size) > 0);
+    assert(maskAlphaAt(calligraphyStorage, 25, 15, size) == 0);
+
+    // Airbrush falls off smoothly from the center, softer than the round brush.
+    std::vector<uint32_t> airbrushStorage(size * size, 0);
+    Image airbrushMask = imageOf(airbrushStorage, size, size);
+    ibis::drawMaskSegment(airbrushMask, 20, 20, 20, 20, 20, ibis::TOOL_AIRBRUSH);
+    assert(maskAlphaAt(airbrushStorage, 20, 20, size) > maskAlphaAt(airbrushStorage, 25, 20, size));
+    assert(maskAlphaAt(airbrushStorage, 25, 20, size) > maskAlphaAt(airbrushStorage, 30, 20, size));
+    assert(maskAlphaAt(airbrushStorage, 25, 20, size) < maskAlphaAt(roundStorage, 25, 20, size));
+
+    // Charcoal grain is deterministic and varies inside the tip.
+    std::vector<uint32_t> charcoalA(size * size, 0);
+    std::vector<uint32_t> charcoalB(size * size, 0);
+    Image charcoalMaskA = imageOf(charcoalA, size, size);
+    Image charcoalMaskB = imageOf(charcoalB, size, size);
+    ibis::drawMaskSegment(charcoalMaskA, 20, 20, 20, 20, 20, ibis::TOOL_CHARCOAL);
+    ibis::drawMaskSegment(charcoalMaskB, 20, 20, 20, 20, 20, ibis::TOOL_CHARCOAL);
+    assert(charcoalA == charcoalB);
+    int minGrain = 255, maxGrain = 0;
+    for (int y = 16; y <= 24; ++y) {
+        for (int x = 16; x <= 24; ++x) {
+            const uint32_t a = maskAlphaAt(charcoalA, x, y, size);
+            minGrain = std::min(minGrain, static_cast<int>(a));
+            maxGrain = std::max(maxGrain, static_cast<int>(a));
+        }
+    }
+    assert(maxGrain > minGrain);
+
+    // The optimized long-segment path must match the ordinary rasterizer for
+    // the new brush styles as well.
+    const int longTools[] = {ibis::TOOL_MARKER, ibis::TOOL_AIRBRUSH,
+                             ibis::TOOL_CALLIGRAPHY, ibis::TOOL_CHARCOAL};
+    for (int tool : longTools) {
+        std::vector<uint32_t> shortStorage(64 * 64, 0);
+        std::vector<uint32_t> longStorage(64 * 64, 0);
+        Image shortMask = imageOf(shortStorage, 64, 64);
+        Image longMask = imageOf(longStorage, 64, 64);
+        ibis::drawMaskSegment(shortMask, 4, 32, 40, 32, 12, tool);
+        ibis::drawMaskSegment(longMask, 4, 32, 40, 32, 12, tool);
+        assert(shortStorage == longStorage);
+    }
+}
+
+static void testCompositeOverAndOpaqueSkip() {
+    const int size = 16;
+    std::vector<uint32_t> red(size * size, ibis::argbToNative(0xffff0000u));
+    std::vector<uint32_t> blue(size * size, ibis::argbToNative(0x800000ffu));
+    std::vector<uint32_t> green(size * size, ibis::argbToNative(0xff00ff00u));
+    std::vector<uint32_t> sparse(size * size, 0);
+    sparse[3 * size + 4] = ibis::argbToNative(0x40ff00ffu);
+
+    ibis::Image layers[4] = {
+        imageOf(red, size, size), imageOf(blue, size, size),
+        imageOf(green, size, size), imageOf(sparse, size, size)
+    };
+    int opacities[4] = {255, 128, 255, 255};
+    ibis::Rect all = {0, 0, size, size};
+
+    // Reference: naive sequential blend over a filled background.
+    const uint32_t background = ibis::argbToNative(0xff101010u);
+    std::vector<uint32_t> reference(size * size, background);
+    for (int i = 0; i < 4; ++i) {
+        for (int p = 0; p < size * size; ++p) {
+            reference[p] = ibis::blendNative(reference[p], layers[i].pixels[p], opacities[i]);
+        }
+    }
+
+    std::vector<uint32_t> direct(size * size, 0);
+    Image directImage = imageOf(direct, size, size);
+    assert(ibis::compositeImages(layers, opacities, 4, directImage, 0xff101010u, all));
+    assert(direct == reference);
+
+    // compositeImagesOver must match when the output already holds the background.
+    std::vector<uint32_t> over(size * size, background);
+    Image overImage = imageOf(over, size, size);
+    assert(ibis::compositeImagesOver(layers, opacities, 4, overImage, all));
+    assert(over == reference);
+
+    // Randomized equivalence across sparse/dense layers, opacities, areas.
+    std::mt19937 rng(4242);
+    for (int trial = 0; trial < 24; ++trial) {
+        std::vector<uint32_t> randomLayers[4];
+        ibis::Image randomImages[4];
+        int randomOps[4];
+        const uint32_t trialBg = ibis::argbToNative(0xff202020u);
+        std::vector<uint32_t> expected(size * size, trialBg);
+        for (int i = 0; i < 4; ++i) {
+            randomLayers[i].resize(size * size, 0);
+            const int density = (rng() % 5) + 1;  // 1 = sparse, 5 = dense/opaque
+            for (uint32_t& pixel : randomLayers[i]) {
+                if (static_cast<int>(rng() % 5) < density) {
+                    const uint32_t a = density == 5 ? 255u : (rng() % 256);
+                    pixel = ibis::argbToNative((a << 24) | (rng() & 0xffffffu));
+                }
+            }
+            randomImages[i] = imageOf(randomLayers[i], size, size);
+            randomOps[i] = (density == 5) ? 255 : static_cast<int>(rng() % 256);
+            for (int p = 0; p < size * size; ++p) {
+                expected[p] = ibis::blendNative(expected[p], randomLayers[i][p], randomOps[i]);
+            }
+        }
+        const int left = static_cast<int>(rng() % (size - 4));
+        const int top = static_cast<int>(rng() % (size - 4));
+        ibis::Rect area = {left, top, left + 4 + static_cast<int>(rng() % 4),
+                           top + 4 + static_cast<int>(rng() % 4)};
+        std::vector<uint32_t> actual(size * size, 0xdeadbeefu);
+        Image actualImage = imageOf(actual, size, size);
+        assert(ibis::compositeImages(randomImages, randomOps, 4, actualImage, trialBg, area));
+        for (int y = 0; y < size; ++y) {
+            for (int x = 0; x < size; ++x) {
+                const int p = y * size + x;
+                const bool inside = x >= area.left && x < area.right && y >= area.top && y < area.bottom;
+                assert(actual[p] == (inside ? expected[p] : 0xdeadbeefu));
+            }
+        }
+    }
+
+    // Dirty-area compositing must leave pixels outside the area untouched.
+    ibis::Rect partial = {2, 2, 6, 6};
+    std::vector<uint32_t> partialStorage(size * size, 0xdeadbeefu);
+    Image partialImage = imageOf(partialStorage, size, size);
+    assert(ibis::compositeImages(layers, opacities, 4, partialImage, 0xff101010u, partial));
+    for (int y = 0; y < size; ++y) {
+        for (int x = 0; x < size; ++x) {
+            const int p = y * size + x;
+            if (x >= 2 && x < 6 && y >= 2 && y < 6) assert(partialStorage[p] == reference[p]);
+            else assert(partialStorage[p] == 0xdeadbeefu);
+        }
+    }
+}
+
 int main() {
     testColorLayout();
     testMaskDoesNotAccumulate();
@@ -272,6 +438,8 @@ int main() {
     testLongDiagonalMask();
     testLongSegmentEquivalence();
     testConnectedFill();
+    testBrushPresets();
+    testCompositeOverAndOpaqueSkip();
     testRandomizedFill();
     testCompositeAndClipping();
     puts("raster tests: PASS");

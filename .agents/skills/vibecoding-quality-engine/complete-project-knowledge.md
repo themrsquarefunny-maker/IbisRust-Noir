@@ -59,9 +59,11 @@ network permission or runtime third-party library.
   main `Handler` for UI callbacks. Disk methods in `ProjectStore` are synchronous and guarded
   by a lock. `DrawingView` has a separate single-thread fill executor. Commits occur on the
   UI thread; background work uses snapshots and document/version identity checks.
-- `CanvasRenderer` keeps a `ThreadLocal<RenderCache>` keyed by `EditorState` identity. A
-  stroke reuses its working state while changing only its mask; cache arrays contain visible
-  layers with opacity greater than zero.
+- `CanvasRenderer` keeps a `ThreadLocal<RenderCache>` holding visible layers (opaque and
+  non-hidden, with original index) plus an optional flattened prefix bitmap of the unchanged
+  layers below `selectedLayer`. A stroke reuses that prefix across working/commit states as
+  long as the underlying layer bitmaps and opacities stay shared by reference, so a dirty-area
+  frame blends only the edited layer and the layers above it.
 
 ### Color representation
 
@@ -150,6 +152,7 @@ written on every tick.
 | Setting | Default | Range / behavior |
 |---|---|---|
 | Current tool | `Brush` | Changing tools cancels the active stroke and updates button highlighting. |
+| Brush style | `SOFT_ROUND` | Six tips (`BrushStyle`: Soft, Hard, Marker, Airbrush, Calligraphy, Charcoal) selectable in a horizontal contextual row while `Brush` is active; changing style cancels an active stroke. Stored in memory only, not in `SettingsStore` or project files. |
 | Current color | White (`#FFFFFFFF`) | Color-picker Apply updates it; the Picker tool updates it directly from the flattened canvas. |
 | Brush size | 12 px | 1–200; passed to native mask drawing. |
 | Brush opacity | 1.0 | UI 1–100 percent; internal clamp 0.01–1.0. |
@@ -196,7 +199,7 @@ written on every tick.
 
 | Tool | Native ID | Behavior |
 |---|---:|---|
-| `Brush` | 0 | Soft round freehand mask; blends the selected ARGB color with mask coverage and brush opacity. |
+| `Brush` | 0, 1, 6–9 | Freehand mask driven by `BrushStyle`: 0 Soft round (softness 1.25), 1 Hard round (pencil edge), 6 Marker (45° flat chisel `max(|u|,|v|)`), 7 Airbrush (quadratic soft falloff), 8 Calligraphy (45° broad-edge anisotropic nib), 9 Charcoal (deterministic grain/speckle). All blend the selected ARGB color with mask coverage and brush opacity; only native ID 2 (`Eraser`) erases. |
 | `Pencil` | 1 | Hard-edged freehand mask with 0/255 coverage inside the radius. |
 | `Eraser` | 2 | Soft mask that scales destination alpha down; color is effectively irrelevant. |
 | `Fill` | -1 | Asynchronous exact connected-region flood fill on the selected layer, tolerance 0, committed as `Bucket fill`. |
@@ -209,8 +212,10 @@ written on every tick.
 ### Stroke pipeline
 
 1. `beginStroke` requires `NativeBridge.isLoaded`, copies the selected layer to a mutable
-   ARGB_8888 working bitmap, and allocates a full-canvas ALPHA_8 mask. A working `EditorState`
-   replaces only that layer; the original remains the history/base bitmap.
+   ARGB_8888 working bitmap, and allocates a full-canvas ALPHA_8 mask. `StrokeSession` freezes
+   `toolId` (the selected `BrushStyle.nativeId` for `Brush`, otherwise `Tool.nativeId`) and the
+   human-readable stroke label. A working `EditorState` replaces only that layer; the original
+   remains the history/base bitmap.
 2. Freehand movement draws distance-to-segment masks. Brush/eraser softness is 1.25; pencil
    is hard. Mask coverage uses the maximum of overlapping stamps, preventing repeated stamps
    from darkening a stroke. Long segments use an optimized candidate-strip path with the same
@@ -235,7 +240,17 @@ written on every tick.
   the color picker is applied.
 - `CanvasRenderer.render` / `renderInto` first try JNI `composite`; on `UnsatisfiedLinkError`
   or `RuntimeException`, they fall back to Android `Canvas` drawing. The fallback respects
-  visibility and opacity. Starting strokes and flood fill do **not** have this fallback.
+  visibility, opacity, and the dirty `area`. For partial (dirty-area) frames, the renderer
+  copies the area from a cached flattened prefix of unchanged layers below the selected layer
+  (`composite` of a single prefix bitmap over transparent), then calls JNI `compositeOver`
+  (or an area-clipped framework overlay) for the remaining layers. Full-canvas renders blend
+  all visible layers directly without allocating a prefix. Starting strokes and flood fill do
+  **not** have a framework fallback.
+- Native `compositeImages` / `compositeImagesOver` share `compositeLayersImpl`, which uses
+  32-bit `scale255` (compiler multiply-shift for `/255`), skips transparent source pixels,
+  overwrites directly for opaque 100% sources, and precomputes the topmost fully opaque layer
+  per row to skip lower layers entirely. Equivalence with naive per-pixel blending is covered
+  by randomized host tests.
 - Native `compositeImages` starts with the requested background and blends layers in array
   order, so later array entries appear on top. JNI accepts at most 32 layers and requires
   matching layer/opacity array lengths and equal bitmap dimensions.
@@ -524,12 +539,13 @@ sections above; this index is the map for future edits.
 | `app/src/main/AndroidManifest.xml` | Application/activity/theme/launcher declaration. |
 | `app/src/main/java/com/ibisrust/noir/MainActivity.kt` | Lifecycle and screen methods; brand header/menu actions/project cards (tap-to-open); editor top bar (Menu, Undo/Redo icon buttons since F-005, renameable title, Save, PNG), options panel (swatch+hex, contextual Shape selector + Filled, three badge slider rows, tool-hint caption), tool rail (Brush/Pencil/Eraser/Fill/Picker/Shape group/Pan), action rail (`Fit screen` first, `Layers · n`); `selectTool`/`updateToolButtons`/`toolHintText`/`iconButton`; save/autosave/settings card sections; SAF results; bitmap/toast helpers. |
 | `app/src/main/java/com/ibisrust/noir/data/CanvasRenderer.kt` | `render`, `renderInto`, `thumbnail`, `clearCache`; native/framework fallback and thread-local cache. |
-| `app/src/main/java/com/ibisrust/noir/data/NativeBridge.kt` | `isLoaded`; external `clear`, `drawMaskSegment`, `drawMaskShape`, `compositeStroke`, `fill`, `composite`, `pixel`. |
+| `app/src/main/java/com/ibisrust/noir/data/NativeBridge.kt` | `isLoaded`; external `clear`, `drawMaskSegment`, `drawMaskShape`, `compositeStroke`, `fill`, `composite`, `compositeOver`, `pixel`. |
 | `app/src/main/java/com/ibisrust/noir/data/PaletteStore.kt` | `colors`, `recentColors`, `add`, `remove`, `recordRecent`, `clearRecent`; 24/32 limits and preference encoding. |
 | `app/src/main/java/com/ibisrust/noir/data/ProjectStore.kt` | ProjectInfo/ProjectRequest; list/load/request/save/delete/thumbnail/recovery/import/export methods and private format/ZIP/path helpers. |
 | `app/src/main/java/com/ibisrust/noir/data/SettingsStore.kt` | Six persisted properties and low-RAM defaults described above. |
 | `app/src/main/java/com/ibisrust/noir/model/Document.kt` | `Layer`, `EditorState`, `EditorDocument`; all document/layer/resize/history operations and constants. |
 | `app/src/main/java/com/ibisrust/noir/model/UndoRedoStack.kt` | Generic `Entry`, `Move`, `Node`; push/undo/redo/trim/allEntries/clear and redo discard. |
+| `app/src/main/java/com/ibisrust/noir/ui/BrushStyle.kt` | `BrushStyle` enum: six tip presets with label, native ID (0, 1, 6..9), description, and `fromNativeId`. |
 | `app/src/main/java/com/ibisrust/noir/ui/CanvasDialogs.kt` | `newCanvas`, `resize`, `exportPng`, `rename`; `Width × Height` row form, checkerboard `BackgroundRow` selector, input/validation helpers. |
 | `app/src/main/java/com/ibisrust/noir/ui/ColorMath.kt` | `Hsv` and all conversion/clamping/HEX functions. |
 | `app/src/main/java/com/ibisrust/noir/ui/ColorPickerDialog.kt` | Picker tabs, previews, HSB/RGB/palette panels, opacity slider + live badge, single-row `ChannelControl`, synchronization, active-tab validation, palette rendering. |
@@ -540,7 +556,7 @@ sections above; this index is the map for future edits.
 | `app/src/main/java/com/ibisrust/noir/ui/LayersDialog.kt` | `show`, `rebuild`, `changed`, `layerRow`; top-first layer list, selected-row outline, `Up`/`Down` = `moveLayer(±1)`. |
 | `app/src/main/java/com/ibisrust/noir/ui/Ui.kt` | Dark palette (plus `BORDER`) and all widget/layout helpers (`rounded`, `outlined`, `badge`, `button(compact)`, `card`, `divider`, …). |
 | `app/src/main/cpp/CMakeLists.txt` | Builds shared `ibisrust` from `raster.cpp` and `ibisrust_jni.cpp`; C++11, warnings/O2, log/jnigraphics/android links. |
-| `app/src/main/cpp/raster.h` | `Image`, `AlphaImage`, `Rect`, native tool IDs, validation/clipping, color/blend/clear/mask/stroke/fill/composite/pixel declarations. |
+| `app/src/main/cpp/raster.h` | `Image`, `AlphaImage`, `Rect`, native tool IDs (including brush presets 6..9), validation/clipping, color/blend/clear/mask/stroke/fill/composite/compositeOver/pixel declarations. |
 | `app/src/main/cpp/raster.cpp` | Color conversion, premultiplied blending/erasing, segment/shape masks, long-segment optimization, flood fill, composition, pixel access. |
 | `app/src/main/cpp/ibisrust_jni.cpp` | `BitmapLock` and JNI implementations for every `NativeBridge` external method; 32-layer bound and resource cleanup. |
 | `app/src/main/res/drawable/ic_launcher_foreground.xml` | Vector launcher foreground. |
@@ -635,11 +651,12 @@ downloadable from allowed hosts: Temurin JRE 17 via the PyPI `jdk4py` wheel, the
 [project-continuity.md](project-continuity.md#local-kotlin-type-check-procedure-no-android-sdk-required).
 Report this as type-check/host evidence only.
 
-There are 29 Kotlin test methods in the four test files listed in section 9 (16 of them
-F-005 gesture-combination tests). The host native
-suite covers color layout, non-accumulating masks, stroke opacity/eraser, alpha masks,
-long-diagonal and optimized-segment equivalence, connected/randomized fill, and composition/
-clipping. In the F-004 session the local verifier (project shape, JNI, Kotlin syntax, raster)
+There are 33 Kotlin test methods in the five test files listed in section 9 (16 F-005
+gesture-combination tests, 4 F-006 `BrushStyleTest` tests). The host native suite covers
+color layout, non-accumulating masks, stroke opacity/eraser, alpha masks, long-diagonal and
+optimized-segment equivalence, connected/randomized fill, composition/clipping, brush presets
+(shapes, falloff, deterministic grain, long-segment equivalence) and `compositeImagesOver` /
+opaque-row / randomized multi-layer equivalence. In the F-004 session the local verifier (project shape, JNI, Kotlin syntax, raster)
 passed, the local type-check passed, and all 13 unit tests passed; CI runs for the branch are
 recorded in the change register. Earlier CI evidence: the color-picker head `87dd32c` runs
 `50446179541`/`50446169479` and the `c0fb185` main push run `50515991286` succeeded.
@@ -656,6 +673,7 @@ runtime result.
 |---|---|---|
 | Fixed in source / P1 (device confirm pending) | Layer list order and `Up`/`Down` were reversed relative to visual compositing (B-001). | F-004 lists layers top-first and uses `Up = moveLayer(+1)`, `Down = moveLayer(-1)`; both renderers draw later indices on top (source-confirmed). Confirm the user-visible result on a device; a host regression test is not possible without `android.graphics.Bitmap`. |
 | Fixed in source / P1 (device confirm pending) | Multitouch navigation could leave stray marks: a second finger mid-stroke *committed* the stroke (`finishStroke`), and Fill/Picker executed on touch-down so an interrupted tap still painted (B-002). | F-005 routes all touch decisions through `TouchGestureState`: second finger cancels the stroke preview, fill/pick are deferred to a clean release, three-finger transforms no longer drop to `NONE`. 16 host tests in `TouchGestureStateTest` pass; real-finger combinations still need device testing. |
+| Fixed in source / P1 (device smoothness confirm pending) | User reported the editor stuttering with more than 2 layers. | F-007: `CanvasRenderer` caches the flattened base of unchanged layers below the edited layer (dirty-area frames blend ~1 layer instead of N); native `compositeImages` uses 32-bit scale255, transparent-pixel skip, opaque-row skip; `compositeOver` added; framework fallback respects `area`. 24 randomized equivalence trials + host benchmark (~2x native composite for 4 layers) pass. Confirm real-device smoothness with the CI test APK. |
 | Verification gap / P1 | No on-device or local APK verification; artifact downloads failed. Local type-check and unit tests now run (see section 10). | CI success is build evidence only. Run device smoke tests; retain the download error rather than claiming an APK was inspected. |
 | Configuration pending / P2 | Release signing is fully wired (keystore, gitignored credentials, Gradle config, CI verify+upload steps), but this session's GitHub token cannot write Actions secrets (`403 Resource not accessible` even listing them). | Local `signing/keystore.properties` signing path is complete. The four CI secrets (`RELEASE_KEYSTORE_BASE64`, `RELEASE_KEYSTORE_PASSWORD`, `RELEASE_KEY_ALIAS`, `RELEASE_KEY_PASSWORD`) must be set by a maintainer (repo Settings → Secrets, or a token with secrets write); until then CI skips the release steps and **no signed release has been verified** — do not claim one exists. |
 | Design limitation / P1 | Drawing and flood fill require the native library; only rendering has a framework fallback. | `beginStroke` and `fillAt` check `NativeBridge.isLoaded`. Test supported ABIs and report unsupported-device behavior. |
@@ -667,8 +685,9 @@ runtime result.
 | Minor source observation / P3 | The default palette declares `#2196F3` twice. | `distinct()` prevents a duplicate displayed swatch; clean up only if desired, with a palette regression check. |
 | Roadmap state | No explicit planned or abandoned application feature was found in source/history. | Do not invent roadmap items. Record future requests in section 12 with an explicit status and reason. |
 
-Absent capabilities include pressure/tilt input, selection/transform tools, text, brush
-textures/blend modes, layer masks, cloud sync, persistent undo history, and guaranteed
+Absent capabilities include pressure/tilt input, selection/transform tools, text, custom
+imported brush textures or blend modes (F-006 adds six procedural tips), layer masks, cloud
+sync, persistent undo history, and guaranteed
 official-IbisPaint archive compatibility. They are **not implemented and are not approved
 planned features merely by appearing in this list**; add them to the change register only
 when the user requests them.
@@ -687,6 +706,9 @@ when the user requests them.
 | B-001 | Fixed in source (device confirm pending) | Layer list/order and Up/Down semantics corrected by F-004: top-first list, `Up = moveLayer(+1)`, `Down = moveLayer(-1)`. | Source-confirmed render order; no host test possible without `android.graphics.Bitmap`; device reproduction still to be performed. |
 | F-005 | Implemented (signing CI secrets pending) | Drawing-workspace refinement: (1) top bar gains compact Undo/Redo arrow icons (`ic_undo`/`ic_redo`), removed from the action rail; (2) Line/Rectangle/Oval merged into one `Shape` rail group with a contextual options-panel selector (segments + `Filled` toggle, hidden unless a shape tool is active; `Filled` disabled for Line) — drawing behavior, settings, and native IDs unchanged; (3) multitouch root-cause fix (B-002) via the new Android-free `TouchGestureState` state machine; (4) usability: `Fit` → `Fit screen`, tool-hint caption per tool, compact buttons 36/10, contextual control enablement; (5) persistent release signing: one gitignored keystore + `keystore.properties`, conditional Gradle `signingConfigs.release`, CI materialize→`assembleRelease`→`apksigner` baseline verification→artifact upload, `signing/README.md` backup/reuse contract. No new dependencies, no added animations, no drawing-engine changes. | Branch `arena/e080bfda-ibisrust-noir` (base `e800a6f`, the merged F-004 tip); changed files: `MainActivity.kt`, `DrawingView.kt`, `Ui.kt`, new `ui/TouchGestures.kt`, new `TouchGestureStateTest.kt`, new `ic_undo.xml`/`ic_redo.xml`, `app/build.gradle.kts`, `.github/workflows/build.yml`, `.gitignore`, `signing/README.md`. Local kotlinc 1.9.22 type-check, 29/29 unit tests (16 new gesture tests), and `tools/verify.py` passed; CI push `50530577906` and pull_request `50530608529` green (`testDebugUnitTest assembleDebug` + APK upload; PR #6 OPEN/MERGEABLE/CLEAN). CI release-signing steps **skipped as designed** (shown as `-` in both runs) because the four Actions secrets could not be created from this session (token 403 on the secrets API); no signed APK has been verified yet. Device confirmation still pending. |
 | B-002 | Fixed in source (device confirm pending) | Multitouch navigation could leave stray marks: a second finger mid-stroke committed the stroke; Fill/Picker ran on touch-down so interrupted taps still acted; 3+ finger transitions could drop the gesture to `NONE`. | F-005: second finger discards the stroke preview (`CancelStroke`, never `CommitStroke`), fill/pick deferred to a clean single-finger release, `pointerUp` keeps transforms with ≥3 fingers and switches to pan at 2. Verified by 16 host tests in `TouchGestureStateTest`; real-finger combinations remain a device test. |
+| F-006 | Implemented | Six Brush tip presets: Soft, Hard, Marker, Airbrush, Calligraphy, Charcoal (`ui/BrushStyle.kt`), selectable in a horizontal contextual row while `Brush` is active; per-tool hint reflects the active preset; `StrokeSession` freezes `toolId`/label so undo entries read e.g. `Marker brush stroke`. Native IDs 0/1 plus 6–9 in `raster.h`; only `TOOL_ERASER` (2) erases, so project format and existing JNI signatures are unchanged. | Branch `arena/brushes-layer-perf` off PR #6 head `10f1d84`; changed files: `BrushStyle.kt`, `DrawingView.kt`, `MainActivity.kt`, `raster.h`, `raster.cpp`, `tools/test_raster.cpp`, new `BrushStyleTest.kt`. Local kotlinc 1.9.22 type-check, 33/33 unit tests, `tools/verify.py` including new C++ `testBrushPresets` passed; CI APK run evidence appended when available. Device appearance/feel still pending. |
+| F-007 | Implemented (device smoothness confirm pending) | Layer-performance optimization for >2 layers: `CanvasRenderer` caches a flattened prefix of the unchanged layers below `selectedLayer` and reuses it across working/commit states by bitmap identity; partial renders copy the dirty area from that base and blend only the remaining layers via new JNI `compositeOver`; full-canvas renders skip the prefix; framework fallback now respects dirty `area` instead of redrawing the whole canvas. Native `compositeImages`/`compositeImagesOver` share `compositeLayersImpl` with 32-bit `scale255`, transparent-source skip, opaque overwrite, and topmost-opaque-row skip. | Branch `arena/brushes-layer-perf`; changed files: `CanvasRenderer.kt`, `NativeBridge.kt`, `raster.h`, `raster.cpp`, `ibisrust_jni.cpp`, `tools/test_raster.cpp`. Local type-check, 33/33 tests, `tools/verify.py` (24 randomized multi-layer equivalence trials) passed; host benchmark 4 layers / 300x300 dirty area: 1.75 ms → 0.89 ms (~2x native composite speedup), plus N→1 layer passes per stroke frame via prefix cache. Device smoothness still to be confirmed from the CI test APK. |
+| V-002 | Open verification task | Build and deliver a fresh debug APK for this test update via GitHub Actions (`.github/workflows/build.yml` on the stacked PR branch). | Triggered by pushing `arena/brushes-layer-perf`; run/artifact details recorded in `project-continuity.md` once available. Device testing still required. |
 | V-001 | Open verification task | Complete Android build and device/runtime validation, including persistence and import/export. | Local APK/device unavailable; artifact download EOF recorded; local type-check now available (section 10). |
 | DOC-001 | Open documentation gap | Root README is absent. | Merged tree inspection; no replacement created for this task. |
 | PLAN-001 | None recorded | Planned application features. | No explicit roadmap/TODO found; future requests must be added explicitly. |
@@ -719,3 +741,4 @@ register and update both Skills in the same change. Do not silently delete the o
 | `20d5976` | Initial exhaustive reference created from the complete source inventory, commit/PR history, CI results, and host verifier. Future changes must append/update the register above and the continuity snapshot. |
 | `c0fb185` + F-004 | Reference re-anchored to the squashed `c0fb185` main; F-004 UI/UX refinement documented across screens, dialogs, color picker, layer ordering, `Ui` helpers, verification procedure, and the register. Local type-check/unit-test/verifier evidence recorded; CI and device results to be appended when available. |
 | F-005 | Editor-screen and gesture sections rewritten for the unified `Shape` tool, top-bar Undo/Redo icons, tool hint, `Fit screen`, and the `TouchGestureState` architecture; `Ui` compact sizing note updated; new files indexed (`TouchGestures.kt`, `TouchGestureStateTest.kt`, `ic_undo`/`ic_redo`, `signing/README.md`); build/CI sections document the persistent signing pipeline and conditional release verification; test count 13 → 29; register rows F-005/B-002 added; limitations gain the pending-secrets row. CI and device evidence to be appended when available. |
+| `10f1d84` + F-006/F-007 | Tool and option sections updated for `BrushStyle` presets; stroke pipeline, renderer/threading/composition sections and file index updated for cached prefix, `compositeOver`, and native compositor optimizations; test counts 29 → 33 plus new C++ brush/composite suites; register rows F-006/F-007/V-002 and multi-layer-lag limitation added. CI APK and device evidence to be appended when available. |

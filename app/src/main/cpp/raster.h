@@ -36,7 +36,13 @@ enum Tool {
     TOOL_ERASER = 2,
     TOOL_LINE = 3,
     TOOL_RECTANGLE = 4,
-    TOOL_OVAL = 5
+    TOOL_OVAL = 5,
+    // Brush presets selectable in the Brush tool. They reuse the normal
+    // blending path (only TOOL_ERASER erases) and differ in mask coverage.
+    TOOL_MARKER = 6,
+    TOOL_AIRBRUSH = 7,
+    TOOL_CALLIGRAPHY = 8,
+    TOOL_CHARCOAL = 9
 };
 
 inline bool validImage(const Image& image) {
@@ -83,6 +89,10 @@ bool compositeStroke(const Image& original, const AlphaImage& mask, Image& targe
 bool fillImage(Image& image, int x, int y, uint32_t colorArgb, int tolerance);
 bool compositeImages(const Image* layers, const int* opacities, int layerCount,
                      Image& output, uint32_t backgroundArgb, const Rect& area);
+// Composites layers over the existing output pixels (no background fill).
+// Used with a cached flattened base of the layers below the edited layer.
+bool compositeImagesOver(const Image* layers, const int* opacities, int layerCount,
+                         Image& output, const Rect& area);
 uint32_t imagePixel(const Image& image, int x, int y);
 
 }  // namespace ibis

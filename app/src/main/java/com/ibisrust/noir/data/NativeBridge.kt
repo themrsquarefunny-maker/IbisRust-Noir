@@ -56,5 +56,15 @@ object NativeBridge {
         right: Int,
         bottom: Int
     ): Boolean
+    /** Composites layers over existing output pixels without clearing to a background. */
+    external fun compositeOver(
+        layers: Array<Bitmap>,
+        opacities: IntArray,
+        output: Bitmap,
+        left: Int,
+        top: Int,
+        right: Int,
+        bottom: Int
+    ): Boolean
     external fun pixel(bitmap: Bitmap, x: Int, y: Int): Int
 }
